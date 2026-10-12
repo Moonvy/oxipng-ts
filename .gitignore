@@ -10,3 +10,4 @@ site/dist
 site/samples
 site/benchmark
 .commandcode
+/benchmark/oxipng-wasm/target/

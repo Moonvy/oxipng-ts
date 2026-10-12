@@ -201,3 +201,65 @@ additional generated/fixture files; `fixtures` audits 8-bit fixtures with at
 least 64 KiB of raw pixels and records invalid input skips. Experimental encoder parameters are applied
 to temporary bundles, without changing production defaults. Both scripts check
 decoded pixels and deterministic output outside measured intervals.
+
+## Rust oxipng WASM comparison
+
+`benchmark/oxipng-wasm` compiles the unmodified upstream oxipng 10.1.0 crate
+into a `wasm32-unknown-unknown` library with a small memory API wrapper.
+Cargo.lock pins dependencies. It disables native CLI and parallel features,
+uses freestanding libdeflate, and retains zopfli support. Install Rust and a
+clang compiler with WebAssembly support and `llvm-ar` (on macOS: `brew install llvm`), then:
+
+```sh
+rustup target add wasm32-unknown-unknown
+npm run build:wasm
+npm run build:ts
+npm run benchmark:wasm
+npm run benchmark:wasm -- --runs 5 --warmup 2 --output-dir /tmp/wasm-results
+```
+
+The independent `build:wasm` target writes
+`benchmark/oxipng-wasm/dist/oxipng_wasm.wasm`; it does not clear JS or native
+builds. The benchmark compares all sample PNGs at each preset `-o 0–6` using
+synchronous APIs in one Node process. It alternates engine order, records all
+samples, and reports medians (default: three runs after one warmup).
+Timing excludes module loading, file I/O and validation, but includes WASM
+memory transfers. Both implementations run on one thread. Full-depth pixels,
+APNG frames/controls, and deterministic output are validated outside timing.
+
+[WASM-REPORT.md](WASM-REPORT.md) and [wasm-results.json](wasm-results.json)
+contain per-file and total optimized PNG sizes and times with TS/WASM ratios.
+The module's binary size is recorded separately. `--sample-dir DIR` selects a
+smaller or alternative corpus; reports record that path. Rebuild both targets
+after source changes. This benchmark is separate from the fresh-process CLI
+benchmark and preserves its reports.
+
+## Rust / Node / Bun / Deno runtime comparison
+
+```sh
+npm run build:ts
+npm run benchmark:runtime                              # -o 2, three runs
+npm run benchmark:runtime -- --opt 6 --runs 5
+npm run benchmark:runtime -- --levels 0,1,2,3,4,5,6
+```
+
+All four executables are required. Install Rust oxipng, Bun and Deno; Node runs
+the benchmark driver. `OXIPNG_BIN`, `NODE_BIN`, `BUN_BIN`, and `DENO_BIN` override
+executable paths. Node, Bun and Deno execute the same `dist/js/cli.js`. Deno uses
+local modules with read/write permissions and disables remote/npm resolution.
+Rust uses `--threads 1`, while the JS encoder is synchronous and single-threaded.
+
+The terminal prints versions, per-file tables, startup measurements, a totals
+table, and horizontal charts for elapsed CLI time and output PNG size. Lower
+bars mean faster/smaller. Each measured run starts a fresh process and includes
+startup and file I/O. The default is three measured runs without warmup;
+`--warmup N` adds unmeasured fresh-process runs. Engine order rotates across
+rounds. Totals sum per-file median times; startup is measured separately using
+a 1×1 PNG at `-o 0` (median of three runs) and is not subtracted.
+Full-depth pixels, APNG frames/controls, deterministic outputs, and byte parity
+between Node/Bun/Deno are checked outside timing. Rust output may differ.
+
+Results go to `RUNTIME-REPORT.txt` and `runtime-results.json`, preserving other
+benchmark reports. `--sample-dir DIR` selects another PNG/APNG corpus and
+`--output-dir DIR` selects the report directory. Progress updates remain visible
+for long runs, and Ctrl+C cancels the active process and removes temporary files.

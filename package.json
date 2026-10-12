@@ -32,6 +32,7 @@
   ],
   "scripts": {
     "build:ts": "rslib build && node scripts/postbuild.mjs",
+    "build:wasm": "node scripts/build-wasm.mjs",
     "build:bin": "node scripts/build-bin.mjs",
     "build:site": "node scripts/build-site.mjs",
     "dev": "rslib build --watch",
@@ -40,6 +41,8 @@
     "benchmark:min": "node benchmark/run.mjs --minimal --runs 3 --warmup 0",
     "benchmark:core": "node benchmark/core.mjs",
     "benchmark:upng": "node benchmark/upng-compare.mjs",
+    "benchmark:wasm": "node benchmark/wasm-compare.mjs",
+    "benchmark:runtime": "node benchmark/runtime.mjs",
     "release": "node scripts/release.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

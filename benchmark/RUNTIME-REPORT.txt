@@ -1,0 +1,38 @@
+Generated: 2026-10-12T03:56:20.030Z
+Host: darwin/arm64, Apple M3 Pro
+  Engine  │  Version                                           
+  ────────┼────────────────────────────────────────────────────
+  Rust    │  oxipng 10.2.1                                     
+  Node    │  v26.11.1                                          
+  Bun     │  1.4.3                                             
+  Deno    │  deno 2.9.7 (stable, release, aarch64-apple-darwin)
+Presets: 2; 3 runs; 0 warmups; sum of per-file medians.
+Rust: 1 thread; startup included, not subtracted. JS output parity and full-depth pixels/APNG controls validated outside timing.
+
+  STARTUP · 1×1 PNG, -o 0, median of 3 fresh processes
+  Engine  │  Startup 
+  ────────┼──────────
+  Rust    │  4.22 ms 
+  Node    │  37.47 ms
+  Bun     │  22.03 ms
+  Deno    │  33.25 ms
+
+  TOTAL · -o 2 · 8 images
+  Engine  │  Output       │  Saved   │  CLI time  │  Time / Node
+  ────────┼───────────────┼──────────┼────────────┼─────────────
+  Rust    │  4,779,951 B  │  28.74%  │  5.51 s    │  0.69×      
+  Node    │  4,954,985 B  │  26.13%  │  8.05 s    │  1.00×      
+  Bun     │  4,954,985 B  │  26.13%  │  10.18 s   │  1.26×      
+  Deno    │  4,954,985 B  │  26.13%  │  7.82 s    │  0.97×      
+
+  CLI TIME (lower is better)
+  Rust   │ ████████████████████                 5.51 s
+  Node   │ ████████████████████████████         8.05 s
+  Bun    │ ████████████████████████████████████ 10.18 s
+  Deno   │ ████████████████████████████         7.82 s
+
+  OUTPUT SIZE (lower is better)
+  Rust   │ ███████████████████████████████████  4,779,951 B
+  Node   │ ████████████████████████████████████ 4,954,985 B
+  Bun    │ ████████████████████████████████████ 4,954,985 B
+  Deno   │ ████████████████████████████████████ 4,954,985 B

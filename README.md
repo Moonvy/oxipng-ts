@@ -145,3 +145,14 @@ Optimization remains lossless unless explicitly lossy options (such as `--scale1
 ## License
 
 MIT. Ported from [oxipng](https://github.com/oxipng/oxipng), also MIT licensed.
+
+### Rust WASM benchmark
+
+Build upstream Rust oxipng as WASM with `npm run build:wasm`, then compare
+optimized PNG sizes and synchronous API speeds at presets `-o 0–6` using
+`npm run benchmark:wasm`. See [WASM benchmark instructions](benchmark/README.md#rust-oxipng-wasm-comparison)
+for prerequisites, measurement details, and reports.
+
+Compare Rust, Node, Bun and Deno with `npm run benchmark:runtime`. It prints
+formatted tables and terminal bar charts; use `-- --levels 0,1,2,3,4,5,6` to
+compare all presets. See [runtime benchmark instructions](benchmark/README.md#rust--node--bun--deno-runtime-comparison).

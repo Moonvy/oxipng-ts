@@ -1,0 +1,18 @@
+[package]
+name = "oxipng-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oxipng = { version = "=10.1.0", default-features = false, features = ["freestanding", "zopfli"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+panic = "abort"
+strip = true
