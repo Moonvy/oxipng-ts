@@ -147,7 +147,9 @@ class MinSumEvaluator implements StrategyEvaluator {
 }
 
 class EntropyEvaluator implements StrategyEvaluator {
-  private readonly hist: Uint32Array = new Uint32Array(256);
+  // Four interleaved histograms: consecutive bytes update different tables,
+  // so runs of equal bytes do not wait on each other's counter.
+  private readonly hist: Uint32Array = new Uint32Array(1024);
   private bestSize: number = -0x80000000;
   reset(): void {
     this.bestSize = -0x80000000;
@@ -158,14 +160,14 @@ class EntropyEvaluator implements StrategyEvaluator {
     let i = offset;
     for (; i + 4 <= end; i += 4) {
       hist[buf[i]]++;
-      hist[buf[i + 1]]++;
-      hist[buf[i + 2]]++;
-      hist[buf[i + 3]]++;
+      hist[256 + buf[i + 1]]++;
+      hist[512 + buf[i + 2]]++;
+      hist[768 + buf[i + 3]]++;
     }
     for (; i < end; i++) hist[buf[i]]++;
     let size = 0;
     for (let k = 0; k < 256; k++) {
-      const x = hist[k];
+      const x = hist[k] + hist[256 + k] + hist[512 + k] + hist[768 + k];
       if (x !== 0) size += ilog2i(x);
     }
     if (size > this.bestSize) {
@@ -177,23 +179,34 @@ class EntropyEvaluator implements StrategyEvaluator {
 }
 
 class BigramsEvaluator implements StrategyEvaluator {
-  private seen: Uint8Array = new Uint8Array(0x10000);
-  private touched: number[] = [];
+  // `seen[bigram] === stamp` marks a bigram of the current trial; a fresh
+  // stamp per trial replaces clearing the table or listing what was touched.
+  private readonly seen: Uint16Array = new Uint16Array(0x10000);
+  private stamp = 0;
   private bestSize: number = Number.MAX_SAFE_INTEGER;
   reset(): void {
     this.bestSize = Number.MAX_SAFE_INTEGER;
   }
   evaluate(buf: Uint8Array, offset: number, end: number): boolean {
-    for (let i = 0; i < this.touched.length; i++) this.seen[this.touched[i]] = 0;
-    this.touched.length = 0;
+    const seen = this.seen;
+    if (this.stamp === 0xffff) {
+      seen.fill(0);
+      this.stamp = 0;
+    }
+    const stamp = ++this.stamp;
+    const bestSize = this.bestSize;
     let count = 0;
-    for (let i = offset; i + 1 < end; i++) {
-      const bigram = (buf[i] << 8) | buf[i + 1];
-      if (this.seen[bigram] === 0) {
-        count++;
-        if (count >= this.bestSize) return false;
-        this.seen[bigram] = 1;
-        this.touched.push(bigram);
+    if (offset + 1 < end) {
+      let high = buf[offset] << 8;
+      for (let i = offset + 1; i < end; i++) {
+        const low = buf[i];
+        const bigram = high | low;
+        high = low << 8;
+        if (seen[bigram] !== stamp) {
+          count++;
+          if (count >= bestSize) return false;
+          seen[bigram] = stamp;
+        }
       }
     }
     this.bestSize = count;
@@ -202,25 +215,36 @@ class BigramsEvaluator implements StrategyEvaluator {
 }
 
 class BigEntEvaluator implements StrategyEvaluator {
-  private seen: Uint32Array = new Uint32Array(0x10000);
-  private touched: number[] = [];
+  private readonly seen: Uint32Array = new Uint32Array(0x10000);
+  // Distinct bigrams of the current trial; a row has fewer bigrams than bytes.
+  private touched: Uint16Array = new Uint16Array(0);
   private bestSize: number = -0x80000000;
-  reset(): void {
+  reset(lineLen: number): void {
     this.bestSize = -0x80000000;
+    if (this.touched.length < lineLen) this.touched = new Uint16Array(lineLen);
   }
   evaluate(buf: Uint8Array, offset: number, end: number): boolean {
-    for (let i = offset; i + 1 < end; i++) {
-      const bigram = (buf[i] << 8) | buf[i + 1];
-      if (this.seen[bigram] === 0) this.touched.push(bigram);
-      this.seen[bigram]++;
+    const seen = this.seen;
+    if (this.touched.length < end - offset) this.touched = new Uint16Array(end - offset);
+    const touched = this.touched;
+    let distinct = 0;
+    if (offset + 1 < end) {
+      let high = buf[offset] << 8;
+      for (let i = offset + 1; i < end; i++) {
+        const low = buf[i];
+        const bigram = high | low;
+        high = low << 8;
+        const n = seen[bigram];
+        if (n === 0) touched[distinct++] = bigram;
+        seen[bigram] = n + 1;
+      }
     }
     let size = 0;
-    for (let i = 0; i < this.touched.length; i++) {
-      const idx = this.touched[i];
-      size += ilog2i(this.seen[idx]);
-      this.seen[idx] = 0;
+    for (let i = 0; i < distinct; i++) {
+      const idx = touched[i];
+      size += ilog2i(seen[idx]);
+      seen[idx] = 0;
     }
-    this.touched.length = 0;
     if (size > this.bestSize) {
       this.bestSize = size;
       return true;
