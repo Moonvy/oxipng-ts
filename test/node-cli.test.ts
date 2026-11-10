@@ -154,5 +154,9 @@ describe('CLI run()', () => {
     const version = capture(() => run(['--version']));
     expect(version.code).toBe(0);
     expect(version.stdout).toContain('oxipng-ts');
+    // The CLI version is a literal in the source; it must track package.json.
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    expect(version.stdout.trim()).toBe(`oxipng-ts ${pkg.version}`);
+    expect(capture(() => run(['--help'])).stdout).toContain(`oxipng-ts ${pkg.version}\n`);
   });
 });

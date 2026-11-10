@@ -3,7 +3,7 @@ import { Deadline } from './deadline.ts';
 import { deflaterDeflate, deflaterEquals, libdeflater, type Deflater } from './deflate/index.ts';
 import { Evaluator, type Candidate } from './evaluate.ts';
 import { PngError } from './error.ts';
-import { NONE, Bigrams, type FilterStrategy } from './filters/strategies.ts';
+import { NONE, Bigrams, filterStrategyToString, type FilterStrategy } from './filters/strategies.ts';
 import { makeIccp, postprocessChunks, preprocessChunks, stripKeep, type Chunk, type IhdrData } from './headers.ts';
 import { logDebug, logInfo, logTrace, logWarn } from './log.ts';
 import { Options } from './options.ts';
@@ -121,7 +121,7 @@ export function optimizeRaw(
     (maxSize === undefined || result.estimatedOutputSize < maxSize)
   ) {
     logDebug('Found better result:');
-    logDebug(`    ${deflaterLabel(deflater)}, f = ${result.filter}`);
+    logDebug(`    ${deflaterLabel(deflater)}, f = ${filterStrategyToString(result.filter)}`);
     return result;
   }
   return null;
@@ -169,7 +169,7 @@ export function performTrials(
     if (result === null) return null;
 
     if (result.idatData === null) {
-      logDebug(`Trying filter ${result.filter} with ${deflaterLabel(opts.deflater)}`);
+      logDebug(`Trying filter ${filterStrategyToString(result.filter)} with ${deflaterLabel(opts.deflater)}`);
       const canReuse = result.filteredData !== undefined &&
         (result.filteredOptimizeAlpha === opts.optimizeAlpha || !hasAlpha(result.image.ihdr.colorType));
       const data = canReuse ? result.filteredData! : result.image.filterImage(result.filterUsed, opts.optimizeAlpha)[0];

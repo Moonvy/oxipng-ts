@@ -405,7 +405,10 @@ function outFileToJsonString(input: InFile, output: OutFile): string {
   return 'null';
 }
 
-const HELP_TEXT = `oxipng-ts ${'0.1.0'}
+// Keep in step with package.json; test/node-cli.test.ts checks that they match.
+const PACKAGE_VERSION = '0.1.1';
+
+const HELP_TEXT = `oxipng-ts ${PACKAGE_VERSION}
 
 A lossless PNG/APNG compression optimizer.
 
@@ -454,7 +457,7 @@ Options:
   -V, --version              Print version
 `;
 
-const VERSION = 'oxipng-ts 0.1.0';
+const VERSION = `oxipng-ts ${PACKAGE_VERSION}`;
 
 /** Run the CLI with the given arguments (excluding node and the script path). */
 export function run(argv: string[]): number {
