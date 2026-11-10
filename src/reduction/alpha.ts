@@ -1,7 +1,6 @@
 import { BitDepth, hasAlpha, type ColorType } from '../colors.ts';
 import { type IhdrData } from '../headers.ts';
 import { PngImage } from '../png/index.ts';
-import { ByteBuffer } from '../util/byteBuffer.ts';
 
 function cloneIhdr(ihdr: IhdrData): IhdrData {
   return { ...ihdr };
@@ -14,20 +13,19 @@ export function cleanedAlphaChannel(png: PngImage): PngImage | null {
   const bpp = png.channelsPerPixel() * byteDepth;
   const coloredBytes = bpp - byteDepth;
 
-  const data = png.data;
-  const reduced = new ByteBuffer(data.length);
-  for (let i = 0; i < data.length; i += bpp) {
+  // Pixel data with alpha is always a whole number of pixels.
+  const reduced = png.data.slice();
+  for (let i = 0, n = reduced.length - bpp; i <= n; i += bpp) {
     let transparent = true;
     for (let j = i + coloredBytes; j < i + bpp; j++) {
-      if (data[j] !== 0) {
+      if (reduced[j] !== 0) {
         transparent = false;
         break;
       }
     }
-    if (transparent) reduced.extendZeros(bpp);
-    else reduced.extend(data.subarray(i, i + bpp));
+    if (transparent) reduced.fill(0, i, i + coloredBytes);
   }
-  return new PngImage(cloneIhdr(png.ihdr), reduced.toUint8Array());
+  return new PngImage(cloneIhdr(png.ihdr), reduced);
 }
 
 /** Attempt to remove the alpha channel, adding a transparency pixel if necessary. */
@@ -52,28 +50,36 @@ function reducedAlphaChannelConst(
   let hasTransparency = false;
   const usedColors = new Uint8Array(256);
 
-  for (let p = 0; p < nPixels; p++) {
-    const base = p * bpp;
-    let allAlphaZero = true;
-    let anyAlphaNot255 = false;
-    for (let j = coloredBytes; j < bpp; j++) {
-      const a = data[base + j];
-      if (a !== 0) allAlphaZero = false;
-      if (a !== 255) anyAlphaNot255 = true;
+  if (!optimizeAlpha && bpp - coloredBytes === 1) {
+    // Common case: only a fully opaque single-byte alpha channel can be
+    // dropped, so stop at the first non-opaque pixel.
+    for (let i = coloredBytes, n = nPixels * bpp; i < n; i += bpp) {
+      if (data[i] !== 255) return null;
     }
-    if (optimizeAlpha && allAlphaZero) {
-      hasTransparency = true;
-    } else if (anyAlphaNot255) {
-      return null;
-    } else if (optimizeAlpha) {
-      let allSame = true;
-      for (let j = 1; j < coloredBytes; j++) {
-        if (data[base + j] !== data[base]) {
-          allSame = false;
-          break;
-        }
+  } else {
+    for (let p = 0; p < nPixels; p++) {
+      const base = p * bpp;
+      let allAlphaZero = true;
+      let anyAlphaNot255 = false;
+      for (let j = coloredBytes; j < bpp; j++) {
+        const a = data[base + j];
+        if (a !== 0) allAlphaZero = false;
+        if (a !== 255) anyAlphaNot255 = true;
       }
-      if (allSame) usedColors[data[base]] = 1;
+      if (optimizeAlpha && allAlphaZero) {
+        hasTransparency = true;
+      } else if (anyAlphaNot255) {
+        return null;
+      } else if (optimizeAlpha) {
+        let allSame = true;
+        for (let j = 1; j < coloredBytes; j++) {
+          if (data[base + j] !== data[base]) {
+            allSame = false;
+            break;
+          }
+        }
+        if (allSame) usedColors[data[base]] = 1;
+      }
     }
   }
 
@@ -100,20 +106,36 @@ function reducedAlphaChannelConst(
     }
   }
 
-  const rawData = new ByteBuffer(png.data.length);
-  for (let p = 0; p < nPixels; p++) {
-    const base = p * bpp;
-    let allAlphaZero = true;
-    for (let j = coloredBytes; j < bpp; j++) {
-      if (data[base + j] !== 0) {
-        allAlphaZero = false;
-        break;
+  // Write straight into an exactly sized buffer: one pass, no per-pixel views.
+  const rawData = new Uint8Array(nPixels * coloredBytes);
+  let o = 0;
+  if (transparencyPixel === null) {
+    if (bpp === 4) {
+      for (let i = 0, n = nPixels * 4; i < n; i += 4) {
+        rawData[o] = data[i];
+        rawData[o + 1] = data[i + 1];
+        rawData[o + 2] = data[i + 2];
+        o += 3;
+      }
+    } else {
+      for (let base = 0, n = nPixels * bpp; base < n; base += bpp) {
+        for (let j = 0; j < coloredBytes; j++) rawData[o++] = data[base + j];
       }
     }
-    if (transparencyPixel !== null && allAlphaZero) {
-      rawData.extendFill(transparencyPixel, coloredBytes);
-    } else {
-      rawData.extend(data.subarray(base, base + coloredBytes));
+  } else {
+    for (let base = 0, n = nPixels * bpp; base < n; base += bpp) {
+      let allAlphaZero = true;
+      for (let j = coloredBytes; j < bpp; j++) {
+        if (data[base + j] !== 0) {
+          allAlphaZero = false;
+          break;
+        }
+      }
+      if (allAlphaZero) {
+        for (let j = 0; j < coloredBytes; j++) rawData[o++] = transparencyPixel;
+      } else {
+        for (let j = 0; j < coloredBytes; j++) rawData[o++] = data[base + j];
+      }
     }
   }
 
@@ -134,5 +156,5 @@ function reducedAlphaChannelConst(
     };
   }
 
-  return new PngImage({ ...cloneIhdr(png.ihdr), colorType }, rawData.toUint8Array());
+  return new PngImage({ ...cloneIhdr(png.ihdr), colorType }, rawData);
 }
