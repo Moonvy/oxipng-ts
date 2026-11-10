@@ -7,50 +7,19 @@ const MAX_SYMBOLS = 286;
 const hWeight = new Float64Array(2 * MAX_SYMBOLS);
 const hParent = new Int32Array(2 * MAX_SYMBOLS);
 const hDepth = new Uint16Array(2 * MAX_SYMBOLS);
-const hHeap = new Int32Array(2 * MAX_SYMBOLS);
 const hSyms = new Int32Array(MAX_SYMBOLS);
-let hHeapSize = 0;
-
-function hLess(a: number, b: number): boolean {
-  return hWeight[a] < hWeight[b] || (hWeight[a] === hWeight[b] && a < b);
-}
-
-function hPush(x: number): void {
-  let i = hHeapSize++;
-  while (i > 0) {
-    const p = (i - 1) >> 1;
-    if (!hLess(x, hHeap[p])) break;
-    hHeap[i] = hHeap[p];
-    i = p;
-  }
-  hHeap[i] = x;
-}
-
-function hPop(): number {
-  const top = hHeap[0];
-  hHeapSize--;
-  hReplaceRoot(hHeap[hHeapSize]);
-  return top;
-}
-
-/** Replace the minimum after combining it with the previously popped node. */
-function hReplaceRoot(node: number): void {
-  let i = 0;
-  for (;;) {
-    const l = 2 * i + 1;
-    if (l >= hHeapSize) break;
-    const r = l + 1;
-    const child = r < hHeapSize && hLess(hHeap[r], hHeap[l]) ? r : l;
-    if (!hLess(hHeap[child], node)) break;
-    hHeap[i] = hHeap[child];
-    i = child;
-  }
-  hHeap[i] = node;
-}
+// Leaves ordered by (weight, leaf index), packed as weight * 512 + index.
+const hSorted = new Float64Array(MAX_SYMBOLS);
 
 /**
- * Optimal code lengths for the given frequencies (heap-based Huffman), with an
- * optional `add` constant folded into every nonzero frequency.
+ * Optimal code lengths for the given frequencies, with an optional `add`
+ * constant folded into every nonzero frequency.
+ *
+ * Nodes are combined in ascending (weight, node index) order, where leaves
+ * are numbered in symbol order and internal nodes in creation order after
+ * them. Internal nodes are created with non-decreasing weights, so that
+ * order is a merge of the sorted leaves with the queue of internal nodes
+ * (a leaf wins a tie): the same tree a binary heap on that key would build.
  */
 export function optimalLengths(freq: Uint32Array, add: number): Uint8Array {
   const n = freq.length;
@@ -64,21 +33,28 @@ export function optimalLengths(freq: Uint32Array, add: number): Uint8Array {
     return lens;
   }
 
-  const N = 2 * k;
-  hParent.fill(-1, 0, N);
-  for (let i = 0; i < k; i++) hWeight[i] = freq[hSyms[i]] + add;
+  for (let i = 0; i < k; i++) {
+    const w = freq[hSyms[i]] + add;
+    hWeight[i] = w;
+    hSorted[i] = w * 512 + i;
+  }
+  hSorted.subarray(0, k).sort();
 
-  hHeapSize = 0;
-  for (let i = 0; i < k; i++) hPush(i);
-  let next = k;
-  while (hHeapSize > 1) {
-    const a = hPop();
-    const b = hHeap[0];
-    const node = next++;
-    hWeight[node] = hWeight[a] + hWeight[b];
-    hParent[a] = node;
-    hParent[b] = node;
-    hReplaceRoot(node);
+  let leaf = 0; // next unused entry of hSorted
+  let queue = k; // oldest unused internal node
+  let next = k; // next internal node to create
+  const last = 2 * k - 1;
+  while (next < last) {
+    let a: number;
+    if (leaf < k && (queue >= next || hWeight[hSorted[leaf] % 512] <= hWeight[queue])) a = hSorted[leaf++] % 512;
+    else a = queue++;
+    let b: number;
+    if (leaf < k && (queue >= next || hWeight[hSorted[leaf] % 512] <= hWeight[queue])) b = hSorted[leaf++] % 512;
+    else b = queue++;
+    hWeight[next] = hWeight[a] + hWeight[b];
+    hParent[a] = next;
+    hParent[b] = next;
+    next++;
   }
 
   // Parents are created after their children. Propagate depths once from the
