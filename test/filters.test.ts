@@ -46,7 +46,7 @@ describe('Brute size-bound ranking', () => {
     const evaluator = strategyEvaluator(Brute(3, 5))!;
     evaluator.reset(32);
     const failure = new Error('encoder failed');
-    const spy = vi.spyOn(compression, 'deflateRawSize').mockImplementationOnce(() => { throw failure; });
+    const spy = vi.spyOn(compression, 'deflateRawSizeTrial').mockImplementationOnce(() => { throw failure; });
     try {
       expect(() => evaluator.evaluate(new Uint8Array(32), 0, 32)).toThrow(failure);
     } finally {

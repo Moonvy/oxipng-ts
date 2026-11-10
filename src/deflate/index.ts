@@ -1,6 +1,6 @@
 import { SizeLimitExceeded } from './bitwriter.ts';
 import { PngError } from '../error.ts';
-import { deflateRaw as deflateRawImpl, deflateRawSize as deflateRawSizeImpl, zlibCompress } from './deflate.ts';
+import { deflateRaw as deflateRawImpl, deflateRawSize as deflateRawSizeImpl, deflateRawSizeTrial as deflateRawSizeTrialImpl, zlibCompress } from './deflate.ts';
 import { inflateZlib } from './inflate.ts';
 
 export interface ZopfliOptions {
@@ -82,6 +82,20 @@ export function deflateRaw(data: Uint8Array, compression: number, maxSize?: numb
 export function deflateRawSize(data: Uint8Array, compression: number, maxSize?: number, fastOptimal = false): number | null {
   try {
     return deflateRawSizeImpl(data, mapLevel(compression), maxSize, fastOptimal);
+  } catch (err) {
+    if (err instanceof SizeLimitExceeded) return null;
+    throw err;
+  }
+}
+
+/**
+ * Internal size-only trial for a group of inputs sharing their first `shared`
+ * bytes: pass `resume` for every call after the group's first. Results equal
+ * {@link deflateRawSize}; see deflateRawSizeTrial in deflate.ts.
+ */
+export function deflateRawSizeTrial(data: Uint8Array, compression: number, maxSize: number | undefined, shared: number, resume: boolean): number | null {
+  try {
+    return deflateRawSizeTrialImpl(data, mapLevel(compression), maxSize ?? Infinity, shared, resume);
   } catch (err) {
     if (err instanceof SizeLimitExceeded) return null;
     throw err;

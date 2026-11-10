@@ -1,4 +1,4 @@
-import { deflateRawSize } from '../deflate/index.ts';
+import { deflateRawSizeTrial } from '../deflate/index.ts';
 import { RowFilter, rowFilterName, type RowFilter as RowFilterType } from './index.ts';
 
 /** Filtering strategy for use in {@link Options}. */
@@ -232,6 +232,7 @@ class BigEntEvaluator implements StrategyEvaluator {
 class BruteEvaluator implements StrategyEvaluator {
   private limit: number = 0;
   private bufferSize: number = Number.MAX_SAFE_INTEGER;
+  private first = true;
   private numLines: number;
   private level: number;
   constructor(numLines: number, level: number) {
@@ -241,10 +242,14 @@ class BruteEvaluator implements StrategyEvaluator {
   reset(lineLen: number): void {
     this.limit = lineLen * this.numLines;
     this.bufferSize = Number.MAX_SAFE_INTEGER;
+    this.first = true;
   }
-  evaluate(buf: Uint8Array, _offset: number, end: number): boolean {
+  evaluate(buf: Uint8Array, offset: number, end: number): boolean {
     const start = Math.max(0, end - this.limit);
-    const size = deflateRawSize(buf.subarray(start, end), this.level, this.bufferSize);
+    // The five trials of a row differ only from `offset` on: the rows before
+    // it are parsed once and shared by the later trials.
+    const size = deflateRawSizeTrial(buf.subarray(start, end), this.level, this.bufferSize, Math.max(0, offset - start), !this.first);
+    this.first = false;
     if (size === null) return false;
     this.bufferSize = size - 1;
     return true;

@@ -218,6 +218,13 @@ function findMatch(data: Uint8Array, view: DataView, n: number, pos: number, cha
     }
     cand = prev[cand & WINDOW_MASK] - b;
   }
+  if (undoLogging) {
+    undoLog[undoCount] = h;
+    undoLog[undoCount + 1] = first;
+    undoLog[undoCount + 2] = pos & WINDOW_MASK;
+    undoLog[undoCount + 3] = prev[pos & WINDOW_MASK];
+    undoCount += 4;
+  }
   prev[pos & WINDOW_MASK] = first;
   head[h] = pos + b;
   // dist - 1 keeps the low 16 bits free of collisions with the length
@@ -1029,70 +1036,172 @@ function deflateInto(bw: BitWriter | SizeCounter, data: Uint8Array, level: numbe
   const lazy = params.lazy;
 
   let pos = 0;
-  let blockStart = 0;
-  // A lookahead result carried over from the previous iteration: `pos` has
-  // already been inserted into the hash chains and its match is known.
-  let cached = -1;
+  parseCached = -1;
   while (pos < n) {
+    const blockStart = pos;
     const nominalEnd = blockStart + BLOCK_SIZE < n ? blockStart + BLOCK_SIZE : n;
-    let count = 0;
-    while (pos < nominalEnd) {
-      let m: number;
-      if (cached >= 0) {
-        m = cached;
-        cached = -1;
-      } else {
-        m = wideMatches ? findWideMatch(data, view!, n, pos, chain, nice, 0) : findMatch(data, view!, n, pos, chain, nice, 0);
-      }
-      let len = m >>> 16;
-      let dist = (m & 0xffff) + 1;
-      let insertedNext = false;
-      if (lazy && len >= MIN_MATCH && len < nice && pos + 1 < n) {
-        // Look ahead one position (inserting it into chains). If it yields a
-        // longer match, emit the current byte as a literal and carry the
-        // lookahead result. Only a longer match matters, so prime the search.
-        const m2 = wideMatches ? findWideMatch(data, view!, n, pos + 1, chain, nice, len) : findMatch(data, view!, n, pos + 1, chain, nice, len);
-        insertedNext = true;
-        if (m2 >>> 16 > len) {
-          tLen[count] = data[pos];
-          tDist[count] = 0;
-          count++;
-          pos++;
-          cached = m2;
-          continue;
-        }
-      }
-      if (len >= MIN_MATCH) {
-        tLen[count] = len;
-        tDist[count] = dist;
-        count++;
-        const end = pos + len;
-        const insLimit = end < n - 3 ? end : n - 3; // insert while p + 4 <= n
-        if (wideMatches) {
-          for (let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++) {
-            const h = hashAt(view!, p);
-            prev[p & WINDOW_MASK] = head[h];
-            head[h] = p + base;
-          }
-        } else {
-          const b = base;
-          for (let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++) {
-            const h = Math.imul(view!.getUint32(p, true), 0x9e3779b1) >>> (32 - HASH_BITS);
-            prev[p & WINDOW_MASK] = head[h];
-            head[h] = p + b;
-          }
-        }
-        pos = end;
-      } else {
+    parseCount = 0;
+    pos = parseTokens(data, view!, n, pos, nominalEnd, chain, nice, lazy);
+    emitBlock(bw, pos >= n, data, blockStart, pos, parseCount);
+  }
+}
+
+// Greedy/lazy parser state carried between parseTokens calls: the number of
+// tokens in tLen/tDist, and a lookahead match for the next position (which is
+// then already in the hash chains), or -1.
+let parseCount = 0;
+let parseCached = -1;
+// While set, hash-chain updates are journalled so a trial can be rolled back.
+let undoLogging = false;
+let undoCount = 0;
+let undoLog = new Int32Array(0);
+
+/** Levels 1–9: tokenize from `pos` until a token ends at or beyond `stop`. */
+function parseTokens(
+  data: Uint8Array, view: DataView, n: number, pos: number, stop: number,
+  chain: number, nice: number, lazy: boolean,
+): number {
+  let count = parseCount;
+  let cached = parseCached;
+  while (pos < stop) {
+    let m: number;
+    if (cached >= 0) {
+      m = cached;
+      cached = -1;
+    } else {
+      m = wideMatches ? findWideMatch(data, view, n, pos, chain, nice, 0) : findMatch(data, view, n, pos, chain, nice, 0);
+    }
+    const len = m >>> 16;
+    let insertedNext = false;
+    if (lazy && len >= MIN_MATCH && len < nice && pos + 1 < n) {
+      // Look ahead one position (inserting it into chains). If it yields a
+      // longer match, emit the current byte as a literal and carry the
+      // lookahead result. Only a longer match matters, so prime the search.
+      const m2 = wideMatches ? findWideMatch(data, view, n, pos + 1, chain, nice, len) : findMatch(data, view, n, pos + 1, chain, nice, len);
+      insertedNext = true;
+      if (m2 >>> 16 > len) {
         tLen[count] = data[pos];
         tDist[count] = 0;
         count++;
         pos++;
+        cached = m2;
+        continue;
       }
     }
-    emitBlock(bw, pos >= n, data, blockStart, pos, count);
-    blockStart = pos;
+    if (len >= MIN_MATCH) {
+      tLen[count] = len;
+      tDist[count] = (m & 0xffff) + 1;
+      count++;
+      const end = pos + len;
+      const insLimit = end < n - 3 ? end : n - 3; // insert while p + 4 <= n
+      if (wideMatches) {
+        for (let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++) {
+          const h = hashAt(view, p);
+          prev[p & WINDOW_MASK] = head[h];
+          head[h] = p + base;
+        }
+      } else {
+        const b = base;
+        if (undoLogging) {
+          for (let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++) {
+            const h = Math.imul(view.getUint32(p, true), 0x9e3779b1) >>> (32 - HASH_BITS);
+            undoLog[undoCount] = h;
+            undoLog[undoCount + 1] = head[h];
+            undoLog[undoCount + 2] = p & WINDOW_MASK;
+            undoLog[undoCount + 3] = prev[p & WINDOW_MASK];
+            undoCount += 4;
+            prev[p & WINDOW_MASK] = head[h];
+            head[h] = p + b;
+          }
+        } else {
+          for (let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++) {
+            const h = Math.imul(view.getUint32(p, true), 0x9e3779b1) >>> (32 - HASH_BITS);
+            prev[p & WINDOW_MASK] = head[h];
+            head[h] = p + b;
+          }
+        }
+      }
+      pos = end;
+    } else {
+      tLen[count] = data[pos];
+      tDist[count] = 0;
+      count++;
+      pos++;
+    }
   }
+  parseCount = count;
+  parseCached = cached;
+  return pos;
+}
+
+// Bytes past a position that one parser step can read: the lookahead match
+// (1 + 258) plus the four-byte hashes of the positions it inserts.
+const TRIAL_REACH = MAX_MATCH + 6;
+// Snapshot taken where the parse of a trial's unchanged prefix stopped.
+let trialBase = -1;
+let trialLength = 0;
+let trialShared = 0;
+let trialLevel = 0;
+let trialPos = 0;
+let trialCount = 0;
+let trialCached = -1;
+
+/**
+ * Size-only trial for candidates that differ only after their first `shared`
+ * bytes (the Brute filter tries five versions of the newest row behind the
+ * same preceding rows). The first call of a group (`resume` false) parses
+ * the prefix as far as no step can see past it, and remembers the parser
+ * state; later calls (`resume` true: same length, level and prefix bytes,
+ * with no other compression in between) roll the hash chains back to that
+ * state and parse only the remainder. Every result equals deflateRawSize().
+ */
+export function deflateRawSizeTrial(data: Uint8Array, level: number, maxSize: number, shared: number, resume: boolean): number {
+  const n = data.length;
+  const stop = shared - TRIAL_REACH;
+  if (level < 1 || level > 6 || n > BLOCK_SIZE || stop <= 0) {
+    trialBase = -1;
+    return deflateRawSize(data, level, maxSize);
+  }
+  const params = LEVELS[level];
+  const view = new DataView(data.buffer, data.byteOffset, n);
+  if (resume && trialBase === base && trialLength === n && trialShared === shared && trialLevel === level) {
+    for (let i = undoCount - 4; i >= 0; i -= 4) {
+      head[undoLog[i]] = undoLog[i + 1];
+      prev[undoLog[i + 2]] = undoLog[i + 3];
+    }
+  } else {
+    if (nextBase + n > 0x7fffffff - WINDOW) {
+      head.fill(0);
+      head3.fill(0);
+      head4.fill(0);
+      nextBase = WINDOW + 1;
+    }
+    base = nextBase;
+    nextBase += n + WINDOW;
+    wideMatches = false;
+    parseCount = 0;
+    parseCached = -1;
+    trialPos = parseTokens(data, view, n, 0, stop, params.chain, params.nice, params.lazy);
+    trialCount = parseCount;
+    trialCached = parseCached;
+    trialBase = base;
+    trialLength = n;
+    trialShared = shared;
+    trialLevel = level;
+    if (undoLog.length < n * 4) undoLog = new Int32Array(n * 4);
+  }
+  undoCount = 0;
+  parseCount = trialCount;
+  parseCached = trialCached;
+  undoLogging = true;
+  try {
+    parseTokens(data, view, n, trialPos, n, params.chain, params.nice, params.lazy);
+  } finally {
+    undoLogging = false;
+  }
+  const counter = new SizeCounter(maxSize);
+  emitBlock(counter, true, data, 0, n, parseCount);
+  return counter.finish();
 }
 
 /** Internal size-only raw DEFLATE trial, with the same parser and block choices. */
