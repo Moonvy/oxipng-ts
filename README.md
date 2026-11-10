@@ -30,7 +30,6 @@ chunk stripping, DEFLATE settings, timeouts, and decompressed size limits.
 `RawImage.createOptimizedPng()` accepts raw pixel data.
 
 Preset `2` balances speed and ratio via adaptive filter scoring and match search.
-See the [size/speed budget measurements](benchmark/O2-BUDGET.md) for details.
 
 For file I/O in Node.js:
 

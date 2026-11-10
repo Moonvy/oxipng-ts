@@ -100,9 +100,6 @@ const head4Epoch = new Uint32Array(HASH_SIZE);
 const head3 = new Int32Array(HASH_SIZE);
 const head3Epoch = new Uint32Array(HASH_SIZE);
 let wideMatches = false;
-let foundShortDist = 0;
-let foundNearLen = 0;
-let foundNearDist = 0;
 let epoch = 0;
 // Chain entries are read only while their absolute positions are in the
 // current window. Search before inserting the position that reuses a slot.
@@ -233,9 +230,6 @@ function extendMatch(data: Uint8Array, view: DataView, pos: number, cand: number
 
 /** Nearest short matches plus an eight-byte chain for longer matches. */
 function findWideMatch(data: Uint8Array, view: DataView, end: number, pos: number, chain: number, nice: number): number {
-  foundShortDist = 0;
-  foundNearLen = 0;
-  foundNearDist = 0;
   const remaining = end - pos;
   if (remaining < 3) return 0;
   const first = remaining >= 4 ? view.getUint32(pos, true) :
@@ -248,7 +242,6 @@ function findWideMatch(data: Uint8Array, view: DataView, end: number, pos: numbe
       data[short + 1] === data[pos + 1] && data[short + 2] === data[pos + 2]) {
     bestLen = 3;
     bestDist = pos - short;
-    foundShortDist = bestDist;
   }
   head3[h3] = pos;
   head3Epoch[h3] = epoch;
@@ -259,8 +252,6 @@ function findWideMatch(data: Uint8Array, view: DataView, end: number, pos: numbe
     if (near >= 0 && pos - near <= WINDOW && view.getUint32(near, true) === first) {
       bestLen = extendMatch(data, view, pos, near, max);
       bestDist = pos - near;
-      foundNearLen = bestLen;
-      foundNearDist = bestDist;
     }
     head4[h4] = pos;
     head4Epoch[h4] = epoch;

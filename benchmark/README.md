@@ -71,10 +71,8 @@ Results are written to [REPORT.md](REPORT.md) and [results.json](results.json).
 The checked-in reports describe their recorded run; rerun the benchmark to update
 measurements.
 
-Use `--output-dir /existing/directory` to write reports elsewhere.
-The local two-way results from before the pull are preserved in
-[pre-pull-REPORT.md](pre-pull-REPORT.md) and
-[pre-pull-results.json](pre-pull-results.json); they describe the earlier build.
+Use `--output-dir /existing/directory` to write reports elsewhere, and
+`--node-cli PATH` to compare a saved CLI build.
 
 ## UPNG.js comparison
 
@@ -161,7 +159,7 @@ baseline_dir=$(mktemp -d)
 git archive d32ce7dde7bd95c1f7adbd7a0fbffd386dea28b0 | tar -x -C "$baseline_dir"
 node_modules/.bin/esbuild "$baseline_dir/src/index.ts" --bundle --platform=node \
   --format=esm --outfile="$baseline_dir/index.mjs"
-npm run build
+npm run build:ts
 npm run benchmark:core -- --baseline "$baseline_dir/index.mjs" --corpus extended \
   --rust "$HOME/.local/bin/oxipng" --opt 2 --runs 3 --warmup 1 \
   --output benchmark/match-cache-results.json
@@ -175,32 +173,17 @@ The baseline encoder's SHA-256 is
 These API measurements exclude startup and validate full-precision pixels,
 APNG frames and controls, and deterministic output independently of timing.
 
-## Presets and speed/size tuning
+## Preset comparison
 
-See [PRESETS.md](PRESETS.md) for the complete Rust/Node `-o 0–6` CLI matrix,
-filter/compression/depth/pass experiments, and additional PNG/APNG validation.
-The subsequent default `-o 2` budget change, including the seven-file sample
-corpus and broader fixture checks, is recorded in [DEFAULT-O2.md](DEFAULT-O2.md).
-
-The current match-interior insertion budget, its per-image 2% size check,
-five-run API comparison and fresh-process CLI measurements are recorded in
-[O2-INSERTION.md](O2-INSERTION.md). Use `--node-cli PATH` with `benchmark/run.mjs`
-to compare a saved CLI build, and `--output-dir` to preserve existing reports.
-These scripts write separate artifacts and preserve the main CLI report:
+`presets.mjs` runs a fresh-process Rust/Node `-o 0–6` matrix and checks decoded
+pixels and deterministic output outside the measured intervals:
 
 ```sh
 npm run build:ts
-node benchmark/presets.mjs --runs 3 --output benchmark/presets.json
-node benchmark/tune.mjs --output benchmark/tuning-screen.json
+node benchmark/presets.mjs --runs 3 --output /tmp/presets.json
 ```
 
-`presets.mjs` also accepts `--profiles` with named public CLI combinations;
-`tune.mjs` accepts `--candidates`, `--runs`, `--warmup`, and
-`--corpus pilot|sample|extended|validation|fixtures`. `validation` contains only the nine
-additional generated/fixture files; `fixtures` audits 8-bit fixtures with at
-least 64 KiB of raw pixels and records invalid input skips. Experimental encoder parameters are applied
-to temporary bundles, without changing production defaults. Both scripts check
-decoded pixels and deterministic output outside measured intervals.
+`--profiles` selects named public CLI combinations.
 
 ## Rust oxipng WASM comparison
 
