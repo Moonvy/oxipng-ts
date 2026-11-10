@@ -45,11 +45,13 @@
     "benchmark:runtime": "node benchmark/runtime.mjs",
     "release": "node scripts/release.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "test": "vitest run --project node",
+    "test:watch": "vitest --project node",
+    "check": "tsc --noEmit && vitest run --project node",
+    "test:native": "vitest run --project native",
     "cli": "node --experimental-strip-types src/cli.ts",
-    "test:porffor": "npm run build:bin -- porffor && vitest run test/porffor-cli.test.ts test/porffor-runtime.test.js",
-    "test:scriptc": "npm run build:bin -- scriptc && vitest run test/scriptc-cli.test.ts test/scriptc-build.test.js"
+    "test:porffor": "npm run build:bin -- porffor && vitest run --project native test/porffor-",
+    "test:scriptc": "npm run build:bin -- scriptc && vitest run --project native test/scriptc-"
   },
   "devDependencies": {
     "@jridgewell/trace-mapping": "0.3.31",

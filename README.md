@@ -59,14 +59,25 @@ and compression controls (runs single-threaded in pure TypeScript).
 ## Development
 
 Use Node.js 20+ for the library, or **Node.js 24+** to build the ScriptC target.
+Node.js is the reference runtime: day-to-day development and `npm test` only
+need Node. Native targets (Porffor, ScriptC, Perry) and the Rust WASM checks
+are opt-in.
 
 ```sh
 npm ci
+npm run check       # typecheck + Node tests (the normal dev loop)
+npm test            # Node tests only
+npm run test:watch  # Node tests in watch mode
+npm run cli -- -o 2 input.png   # run the CLI from source, no build needed
 npm run build:ts    # ESM, CJS, declarations, and Node CLI → dist/js
-npm run build:bin   # Porffor, ScriptC, and Perry → dist/bin
 npm run build:site  # GitHub Pages static site → docs
-npm run typecheck
-npm test
+```
+
+Optional native/runtime checks (not part of `npm test`):
+
+```sh
+npm run build:bin   # Porffor, ScriptC, and Perry → dist/bin
+npm run test:native # Porffor/ScriptC/WASM test files (built binaries only)
 ```
 
 ### Native CLI

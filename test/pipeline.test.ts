@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Deadline, Entropy, Evaluator, NONE, Options, PAETH, PngImage, RGBA, SUB,
   deflate, indexed, libdeflater, oxipngSync, performTrials } from '../src/index.ts';
-import { readFixture } from './helpers.ts';
+import { assertRgbaEqual, readFixture } from './helpers.ts';
 import { PngData } from '../src/png/index.ts';
 
 describe('filtering and trial pipeline', () => {
@@ -15,7 +15,7 @@ describe('filtering and trial pipeline', () => {
     const original = PngData.fromSlice(input, opts).raw;
     const decoded = PngData.fromSlice(output, opts).raw;
     expect(decoded.ihdr.bitDepth).toBe(16);
-    expect(decoded.data).toEqual(original.data);
+    assertRgbaEqual(decoded.data, original.data, 'decoded');
   });
 
   // Bounds from the stronger evaluation model: protect palette selection,
@@ -72,8 +72,8 @@ describe('filtering and trial pipeline', () => {
       for (const strategy of [NONE, SUB, PAETH, Entropy]) {
         const [filtered] = image.filterImage(strategy, false);
         const decoded = PngImage.new(image.ihdr, deflate(filtered, 6));
-        expect(decoded.data).toEqual(original);
-        expect(image.data).toEqual(original);
+        assertRgbaEqual(decoded.data, original, 'decoded');
+        assertRgbaEqual(image.data, original, 'source');
       }
     });
   }
