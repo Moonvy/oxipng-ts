@@ -93,14 +93,19 @@ class SizeCounter {
 }
 
 // Reusable scratch (deflate is synchronous, so this is safe).
+// Hash heads and chain links hold `position + base`. Every stream gets a
+// base beyond the previous stream's positions plus one window, so entries
+// left by earlier streams (and the initial zeros) decode to positions more
+// than a window behind any current position: a single distance check both
+// bounds the window and rejects stale entries, with no per-stream clearing.
 const head = new Int32Array(HASH_SIZE);
-const headEpoch = new Uint32Array(HASH_SIZE);
 const head4 = new Int32Array(HASH_SIZE);
-const head4Epoch = new Uint32Array(HASH_SIZE);
 const head3 = new Int32Array(HASH_SIZE);
-const head3Epoch = new Uint32Array(HASH_SIZE);
 let wideMatches = false;
-let epoch = 0;
+let base = WINDOW + 1;
+let nextBase = WINDOW + 1;
+// "No candidate" for the binary tree: out of the window for every position.
+const NIL = -(WINDOW + 1);
 // Chain entries are read only while their absolute positions are in the
 // current window. Search before inserting the position that reuses a slot.
 const prev = new Int32Array(WINDOW);
@@ -137,12 +142,8 @@ const observationHistogram = new Uint32Array(256);
 function hashAt(view: DataView, p: number): number {
   const h = view.getUint32(p, true);
   if (wideMatches) {
-    const h3 = Math.imul(h & 0xffffff, 0x9e3779b1) >>> (32 - HASH_BITS);
-    head3[h3] = p;
-    head3Epoch[h3] = epoch;
-    const h4 = Math.imul(h, 0x9e3779b1) >>> (32 - HASH_BITS);
-    head4[h4] = p;
-    head4Epoch[h4] = epoch;
+    head3[Math.imul(h & 0xffffff, 0x9e3779b1) >>> (32 - HASH_BITS)] = p + base;
+    head4[Math.imul(h, 0x9e3779b1) >>> (32 - HASH_BITS)] = p + base;
     if (p + 8 <= view.byteLength) {
       return (Math.imul(h, 0x9e3779b1) ^ Math.imul(view.getUint32(p + 4, true), 0x85ebca6b)) >>> (32 - HASH_BITS);
     }
@@ -150,67 +151,76 @@ function hashAt(view: DataView, p: number): number {
   return (Math.imul(h, 0x9e3779b1) >>> (32 - HASH_BITS)) & HASH_MASK;
 }
 
-/** Longest match at `pos`, packed as `(len << 16) | (dist - 1)`. Optionally inserts `pos`. */
-function findMatch(data: Uint8Array, view: DataView, n: number, pos: number, chain: number, nice: number, insert: boolean): number {
-  let bestLen = 0;
-  let bestDist = 0;
+/**
+ * Longest match at `pos`, packed as `(len << 16) | (dist - 1)`; inserts `pos`.
+ *
+ * `prime` > 0 asks only for matches longer than `prime` bytes (0 if none).
+ * Such a search returns exactly what the unprimed search would whenever that
+ * result is longer than `prime`: shorter candidates never end the search
+ * early, and each still costs one chain step.
+ */
+function findMatch(data: Uint8Array, view: DataView, n: number, pos: number, chain: number, nice: number, prime: number): number {
   const remaining = n - pos;
   // A 4-byte hash (and a match) needs at least four bytes left.
   if (remaining < 4) return 0;
   const maxLen = remaining < MAX_MATCH ? remaining : MAX_MATCH;
-  {
-    const firstWord = view.getUint32(pos, true);
-    const h = (Math.imul(firstWord, 0x9e3779b1) >>> (32 - HASH_BITS)) & HASH_MASK;
-    let cand = headEpoch[h] === epoch ? head[h] : -1;
-    let depth = chain;
-    let bestWord = 0;
-    let bestByte = data[pos];
-    while (cand >= 0 && depth-- > 0 && pos - cand <= WINDOW) {
-      if (data[cand + bestLen] === bestByte) {
-        let l = 0;
-        if (view.getUint32(cand, true) === firstWord) {
-          // A candidate must match through bestLen to improve the current
-          // result. Check that suffix before rescanning its middle.
-          if (bestLen > 3 && view.getUint32(cand + bestLen - 3, true) !== bestWord) {
-            cand = prev[cand & WINDOW_MASK];
-            continue;
-          }
-          l = 4;
-          while (l + 4 <= maxLen) {
-            const diff = view.getUint32(pos + l, true) ^ view.getUint32(cand + l, true);
-            if (diff !== 0) {
-              // The lowest set bit identifies the first differing byte in
-              // these little-endian words, including a difference at bit 31.
-              l += (31 - Math.clz32(diff & -diff)) >>> 3;
-              break;
-            }
-            l += 4;
-          }
-        } else if (bestLen >= 3) {
-          cand = prev[cand & WINDOW_MASK];
+  const firstWord = view.getUint32(pos, true);
+  const h = Math.imul(firstWord, 0x9e3779b1) >>> (32 - HASH_BITS);
+  const b = base;
+  const first = head[h];
+  let cand = first - b;
+  let bestLen = 0;
+  let bestDist = 0;
+  let bestWord = 0;
+  let bestByte = data[pos];
+  if (prime !== 0 && prime < maxLen) {
+    bestLen = prime;
+    bestByte = data[pos + prime];
+    if (prime > 3) bestWord = view.getUint32(pos + prime - 3, true);
+  }
+  let depth = chain;
+  while (depth-- > 0 && pos - cand <= WINDOW) {
+    if (data[cand + bestLen] === bestByte) {
+      let l = 0;
+      if (view.getUint32(cand, true) === firstWord) {
+        // A candidate must match through bestLen to improve the current
+        // result. Check that suffix before rescanning its middle.
+        if (bestLen > 3 && view.getUint32(cand + bestLen - 3, true) !== bestWord) {
+          cand = prev[cand & WINDOW_MASK] - b;
           continue;
         }
-        // A four-byte hash collision can still yield a three-byte match.
-        while (l < maxLen && data[cand + l] === data[pos + l]) l++;
-        if (l > bestLen) {
-          bestLen = l;
-          bestDist = pos - cand;
-          if (l >= nice || l >= maxLen) break;
-          bestByte = data[pos + l];
-          if (l > 3) bestWord = view.getUint32(pos + l - 3, true);
+        l = 4;
+        while (l + 4 <= maxLen) {
+          const diff = view.getUint32(pos + l, true) ^ view.getUint32(cand + l, true);
+          if (diff !== 0) {
+            // The lowest set bit identifies the first differing byte in
+            // these little-endian words, including a difference at bit 31.
+            l += (31 - Math.clz32(diff & -diff)) >>> 3;
+            break;
+          }
+          l += 4;
         }
+      } else if (bestLen >= 3) {
+        cand = prev[cand & WINDOW_MASK] - b;
+        continue;
       }
-      cand = prev[cand & WINDOW_MASK];
+      // A four-byte hash collision can still yield a three-byte match.
+      while (l < maxLen && data[cand + l] === data[pos + l]) l++;
+      if (l > bestLen) {
+        bestLen = l;
+        bestDist = pos - cand;
+        if (l >= nice || l >= maxLen) break;
+        bestByte = data[pos + l];
+        if (l > 3) bestWord = view.getUint32(pos + l - 3, true);
+      }
     }
-    if (insert) {
-      prev[pos & WINDOW_MASK] = headEpoch[h] === epoch ? head[h] : -1;
-      headEpoch[h] = epoch;
-      head[h] = pos;
-    }
+    cand = prev[cand & WINDOW_MASK] - b;
   }
+  prev[pos & WINDOW_MASK] = first;
+  head[h] = pos + b;
   // dist - 1 keeps the low 16 bits free of collisions with the length
   // (dist can be WINDOW = 32768, which would otherwise alias bit 16 of len).
-  return bestLen === 0 ? 0 : (bestLen << 16) | (bestDist - 1);
+  return bestDist === 0 ? 0 : (bestLen << 16) | (bestDist - 1);
 }
 
 /** Compare a match after its four-byte prefix, using unaligned word loads. */
@@ -228,38 +238,47 @@ function extendMatch(data: Uint8Array, view: DataView, pos: number, cand: number
   return len;
 }
 
-/** Nearest short matches plus an eight-byte chain for longer matches. */
-function findWideMatch(data: Uint8Array, view: DataView, end: number, pos: number, chain: number, nice: number): number {
+/**
+ * Nearest short matches plus an eight-byte chain for longer matches.
+ * `prime` > 0 asks only for matches longer than `prime` bytes, as in findMatch.
+ */
+function findWideMatch(data: Uint8Array, view: DataView, end: number, pos: number, chain: number, nice: number, prime: number): number {
   const remaining = end - pos;
   if (remaining < 3) return 0;
+  const b = base;
   const first = remaining >= 4 ? view.getUint32(pos, true) :
     data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16);
   const h3 = Math.imul(first & 0xffffff, 0x9e3779b1) >>> (32 - HASH_BITS);
-  const short = head3Epoch[h3] === epoch ? head3[h3] : -1;
+  const short = head3[h3] - b;
   let bestLen = 0;
   let bestDist = 0;
-  if (short >= 0 && pos - short <= WINDOW && data[short] === data[pos] &&
+  const max = remaining < MAX_MATCH ? remaining : MAX_MATCH;
+  if (prime >= max) prime = 0;
+  if (prime === 0 && pos - short <= WINDOW && data[short] === data[pos] &&
       data[short + 1] === data[pos + 1] && data[short + 2] === data[pos + 2]) {
     bestLen = 3;
     bestDist = pos - short;
   }
-  head3[h3] = pos;
-  head3Epoch[h3] = epoch;
+  head3[h3] = pos + b;
   if (remaining >= 4) {
-    const max = Math.min(MAX_MATCH, remaining);
     const h4 = Math.imul(first, 0x9e3779b1) >>> (32 - HASH_BITS);
-    const near = head4Epoch[h4] === epoch ? head4[h4] : -1;
-    if (near >= 0 && pos - near <= WINDOW && view.getUint32(near, true) === first) {
-      bestLen = extendMatch(data, view, pos, near, max);
-      bestDist = pos - near;
+    const near = head4[h4] - b;
+    if (pos - near <= WINDOW && view.getUint32(near, true) === first &&
+        (prime === 0 || data[near + prime] === data[pos + prime])) {
+      const len = extendMatch(data, view, pos, near, max);
+      if (len > prime) {
+        bestLen = len;
+        bestDist = pos - near;
+      }
     }
-    head4[h4] = pos;
-    head4Epoch[h4] = epoch;
+    head4[h4] = pos + b;
     if (remaining >= 8) {
       const h8 = (Math.imul(first, 0x9e3779b1) ^ Math.imul(view.getUint32(pos + 4, true), 0x85ebca6b)) >>> (32 - HASH_BITS);
-      let cand = headEpoch[h8] === epoch ? head[h8] : -1;
+      const top = head[h8];
+      let cand = top - b;
       let depth = chain;
-      while (bestLen < nice && bestLen < max && cand >= 0 && pos - cand <= WINDOW && depth-- > 0) {
+      if (bestLen < prime) bestLen = prime;
+      while (bestLen < nice && bestLen < max && pos - cand <= WINDOW && depth-- > 0) {
         if (data[cand + bestLen] === data[pos + bestLen] && view.getUint32(cand, true) === first) {
           const len = extendMatch(data, view, pos, cand, max);
           if (len > bestLen) {
@@ -267,15 +286,14 @@ function findWideMatch(data: Uint8Array, view: DataView, end: number, pos: numbe
             bestDist = pos - cand;
           }
         }
-        cand = prev[cand & WINDOW_MASK];
+        cand = prev[cand & WINDOW_MASK] - b;
       }
       // Search before reusing this ring slot, including at distance 32768.
-      prev[pos & WINDOW_MASK] = headEpoch[h8] === epoch ? head[h8] : -1;
-      headEpoch[h8] = epoch;
-      head[h8] = pos;
+      prev[pos & WINDOW_MASK] = top;
+      head[h8] = pos + b;
     }
   }
-  return bestLen === 0 ? 0 : (bestLen << 16) | (bestDist - 1);
+  return bestDist === 0 ? 0 : (bestLen << 16) | (bestDist - 1);
 }
 
 /** Cache progressively longer matches, preserving the nearer distances. */
@@ -288,20 +306,19 @@ function cacheMatches(
   const first = remaining >= 4 ? view.getUint32(pos, true) :
     data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16);
   const h3 = Math.imul(first & 0xffffff, 0x9e3779b1) >>> (32 - HASH_BITS);
-  const short = head3Epoch[h3] === epoch ? head3[h3] : -1;
+  const b = base;
+  const short = head3[h3] - b;
   let best = 2;
-  if (short >= 0 && pos - short <= WINDOW && data[short] === data[pos] &&
+  if (pos - short <= WINDOW && data[short] === data[pos] &&
       data[short + 1] === data[pos + 1] && data[short + 2] === data[pos + 2]) {
     best = 3;
     matchCache[cacheCount++] = (3 << 16) | (pos - short - 1);
   }
-  head3[h3] = pos;
-  head3Epoch[h3] = epoch;
+  head3[h3] = pos + b;
   if (remaining < 4) return best;
   const hash = Math.imul(first, 0x9e3779b1) >>> (32 - HASH_BITS);
-  let cand = headEpoch[hash] === epoch ? head[hash] : -1;
-  headEpoch[hash] = epoch;
-  head[hash] = pos;
+  let cand = head[hash] - b;
+  head[hash] = pos + b;
   let left = (pos & WINDOW_MASK) * 2;
   let right = left + 1;
   let leftLength = 0;
@@ -309,7 +326,7 @@ function cacheMatches(
   // Order the tree using input bytes beyond the block boundary as well.
   // Only the recorded lengths are clipped to this block.
   const max = Math.min(MAX_MATCH, data.length - pos);
-  while (cand >= 0 && pos - cand <= WINDOW && depth-- > 0) {
+  while (pos - cand <= WINDOW && depth-- > 0) {
     let len = Math.min(leftLength, rightLength);
     while (len + 4 <= max) {
       const diff = (len === 0 ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
@@ -350,8 +367,8 @@ function cacheMatches(
       rightLength = len;
     }
   }
-  treeChildren[left] = -1;
-  treeChildren[right] = -1;
+  treeChildren[left] = NIL;
+  treeChildren[right] = NIL;
   return best;
 }
 
@@ -365,13 +382,11 @@ function insertTree(
   const first = remaining >= 4 ? view.getUint32(pos, true) :
     data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16);
   const h3 = Math.imul(first & 0xffffff, 0x9e3779b1) >>> (32 - HASH_BITS);
-  head3[h3] = pos;
-  head3Epoch[h3] = epoch;
+  head3[h3] = pos + base;
   if (remaining < 4) return;
   const hash = Math.imul(first, 0x9e3779b1) >>> (32 - HASH_BITS);
-  let cand = headEpoch[hash] === epoch ? head[hash] : -1;
-  headEpoch[hash] = epoch;
-  head[hash] = pos;
+  let cand = head[hash] - base;
+  head[hash] = pos + base;
   let left = (pos & WINDOW_MASK) * 2;
   let right = left + 1;
   let leftLength = 0;
@@ -379,7 +394,7 @@ function insertTree(
   // Once `nice` bytes match, the original search copies the same children
   // regardless of the rest of the match; no full match length is needed.
   const max = Math.min(nice, data.length - pos);
-  while (cand >= 0 && pos - cand <= WINDOW && depth-- > 0) {
+  while (pos - cand <= WINDOW && depth-- > 0) {
     let len = Math.min(leftLength, rightLength);
     if (pos - cand === knownDistance && knownLength > len) len = knownLength;
     while (len + 4 <= max) {
@@ -412,8 +427,8 @@ function insertTree(
       rightLength = len;
     }
   }
-  treeChildren[left] = -1;
-  treeChildren[right] = -1;
+  treeChildren[left] = NIL;
+  treeChildren[right] = NIL;
 }
 
 /** Query equal-cost length ranges whose suffix costs strictly decrease. */
@@ -923,13 +938,15 @@ function deflateInto(bw: BitWriter | SizeCounter, data: Uint8Array, level: numbe
   }
 
   const params = LEVELS[level < LEVELS.length ? level : LEVELS.length - 1];
-  epoch = (epoch + 1) >>> 0;
-  if (epoch === 0) {
-    headEpoch.fill(0);
-    head3Epoch.fill(0);
-    head4Epoch.fill(0);
-    epoch = 1;
+  // Start this stream's positions a full window past everything stored so far.
+  if (nextBase + n > 0x7fffffff - WINDOW) {
+    head.fill(0);
+    head3.fill(0);
+    head4.fill(0);
+    nextBase = WINDOW + 1;
   }
+  base = nextBase;
+  nextBase += n + WINDOW;
   wideMatches = level >= 7;
   if (level >= 10 && n >= 4) {
     deflateOptimal(bw, data, view!, level, fastOptimal);
@@ -953,7 +970,7 @@ function deflateInto(bw: BitWriter | SizeCounter, data: Uint8Array, level: numbe
         m = cached;
         cached = -1;
       } else {
-        m = wideMatches ? findWideMatch(data, view!, n, pos, chain, nice) : findMatch(data, view!, n, pos, chain, nice, true);
+        m = wideMatches ? findWideMatch(data, view!, n, pos, chain, nice, 0) : findMatch(data, view!, n, pos, chain, nice, 0);
       }
       let len = m >>> 16;
       let dist = (m & 0xffff) + 1;
@@ -961,8 +978,8 @@ function deflateInto(bw: BitWriter | SizeCounter, data: Uint8Array, level: numbe
       if (lazy && len >= MIN_MATCH && len < nice && pos + 1 < n) {
         // Look ahead one position (inserting it into chains). If it yields a
         // longer match, emit the current byte as a literal and carry the
-        // lookahead result.
-        const m2 = wideMatches ? findWideMatch(data, view!, n, pos + 1, chain, nice) : findMatch(data, view!, n, pos + 1, chain, nice, true);
+        // lookahead result. Only a longer match matters, so prime the search.
+        const m2 = wideMatches ? findWideMatch(data, view!, n, pos + 1, chain, nice, len) : findMatch(data, view!, n, pos + 1, chain, nice, len);
         insertedNext = true;
         if (m2 >>> 16 > len) {
           tLen[count] = data[pos];
@@ -981,9 +998,8 @@ function deflateInto(bw: BitWriter | SizeCounter, data: Uint8Array, level: numbe
         const insLimit = end < n - 3 ? end : n - 3; // insert while p + 4 <= n
         for (let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++) {
           const h = hashAt(view!, p);
-          prev[p & WINDOW_MASK] = headEpoch[h] === epoch ? head[h] : -1;
-          headEpoch[h] = epoch;
-          head[h] = p;
+          prev[p & WINDOW_MASK] = head[h];
+          head[h] = p + base;
         }
         pos = end;
       } else {
