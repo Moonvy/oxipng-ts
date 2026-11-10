@@ -9,14 +9,14 @@ export class SizeLimitExceeded extends Error {
 }
 
 export class BitWriter {
-  private buf: Uint8Array;
+  buf: Uint8Array;
   private capacity: number;
   len: number = 0;
   // Fewer than eight pending bits between writes. A write can span 35 bits;
   // retain its overflow separately while flushing the low 32-bit word.
-  private bitBuf: number = 0;
-  private bitCnt: number = 0;
-  private readonly limit: number;
+  bitBuf: number = 0;
+  bitCnt: number = 0;
+  readonly limit: number;
 
   constructor(capacity: number = 4096, limit: number = Infinity) {
     this.capacity = Math.max(1, Math.min(capacity, Math.max(0, Math.floor(limit))));
@@ -26,6 +26,21 @@ export class BitWriter {
 
   private ensure(extra: number): void {
     if (this.len + extra > this.limit) throw new SizeLimitExceeded();
+    if (this.len + extra <= this.capacity) return;
+    let c = this.capacity;
+    while (this.len + extra > c) c *= 2;
+    const next = new Uint8Array(c);
+    next.set(this.buf.subarray(0, this.len));
+    this.buf = next;
+    this.capacity = c;
+  }
+
+  /**
+   * Make room for `extra` more bytes without testing the size limit. Bulk
+   * writers fill `buf` directly and compare `len` with `limit` afterwards;
+   * output only grows, so the limit is reported for exactly the same streams.
+   */
+  reserve(extra: number): void {
     if (this.len + extra <= this.capacity) return;
     let c = this.capacity;
     while (this.len + extra > c) c *= 2;

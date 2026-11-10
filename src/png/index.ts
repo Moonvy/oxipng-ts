@@ -14,7 +14,7 @@ import {
   type IhdrData,
 } from '../headers.ts';
 import type { Options } from '../options.ts';
-import { crc32, readBeU32, writeBeU16, writeBeU32 } from '../util/bytes.ts';
+import { crc32Update, readBeU32, writeBeU16, writeBeU32 } from '../util/bytes.ts';
 import { ByteBuffer } from '../util/byteBuffer.ts';
 import {
   filterLine,
@@ -425,11 +425,7 @@ export function writePngBlock(name: string, chunk: Uint8Array, output: ByteBuffe
   header[7] = name.charCodeAt(3);
   output.extend(header);
   output.extend(chunk);
-  output.reserve(4);
-  const crcInput = new Uint8Array(4 + length);
-  crcInput.set(header.subarray(4), 0);
-  crcInput.set(chunk, 4);
-  const crc = crc32(crcInput);
+  const crc = (crc32Update(crc32Update(-1, header.subarray(4)), chunk) ^ -1) >>> 0;
   const crcBytes = new Uint8Array(4);
   writeBeU32(crc, crcBytes, 0);
   output.extend(crcBytes);

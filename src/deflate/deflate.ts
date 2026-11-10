@@ -9,7 +9,6 @@ const MIN_MATCH = 3;
 const MAX_MATCH = 258;
 const HASH_BITS = 15;
 const HASH_SIZE = 1 << HASH_BITS;
-const HASH_MASK = HASH_SIZE - 1;
 const BLOCK_SIZE = 1 << 18;
 // Keep the stored-block fallback available even for incompressible inputs.
 const OPT_BLOCK_SIZE = 0xffff;
@@ -60,6 +59,7 @@ for (let s = 0; s < DIST_BASE.length; s++) {
     distExtraCnt[d] = DIST_EXTRA[s];
   }
 }
+const DIST_BASE_T = /* @__PURE__ */ Uint16Array.from(DIST_BASE);
 const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 const SIZE_REJECTED = new SizeLimitExceeded();
@@ -138,17 +138,16 @@ const trialDistanceCosts = new Uint8Array(30);
 const blockHistogram = new Uint32Array(256);
 const observationHistogram = new Uint32Array(256);
 
-/** Insert short prefixes and return the chain hash; caller guarantees four bytes. */
+/** Wide matcher only: insert short prefixes and return the chain hash; caller guarantees four bytes. */
 function hashAt(view: DataView, p: number): number {
   const h = view.getUint32(p, true);
-  if (wideMatches) {
-    head3[Math.imul(h & 0xffffff, 0x9e3779b1) >>> (32 - HASH_BITS)] = p + base;
-    head4[Math.imul(h, 0x9e3779b1) >>> (32 - HASH_BITS)] = p + base;
-    if (p + 8 <= view.byteLength) {
-      return (Math.imul(h, 0x9e3779b1) ^ Math.imul(view.getUint32(p + 4, true), 0x85ebca6b)) >>> (32 - HASH_BITS);
-    }
+  const h4 = Math.imul(h, 0x9e3779b1) >>> (32 - HASH_BITS);
+  head3[Math.imul(h & 0xffffff, 0x9e3779b1) >>> (32 - HASH_BITS)] = p + base;
+  head4[h4] = p + base;
+  if (p + 8 <= view.byteLength) {
+    return (Math.imul(h, 0x9e3779b1) ^ Math.imul(view.getUint32(p + 4, true), 0x85ebca6b)) >>> (32 - HASH_BITS);
   }
-  return (Math.imul(h, 0x9e3779b1) >>> (32 - HASH_BITS)) & HASH_MASK;
+  return h4;
 }
 
 /**
@@ -782,29 +781,86 @@ function getFixedCodes(): { lit: CodeSet; dist: CodeSet } {
   return fixedCodes;
 }
 
+// Tokens written between capacity/limit checks; a token needs at most 48 bits.
+const TOKEN_CHUNK = 1024;
+
 /** Write the block's tokens with the given literal/length and distance codes. */
 function writeTokens(bw: BitWriter, litCodes: CodeSet, distCodes: CodeSet, count: number): void {
   const lrev = litCodes.rev;
   const llen = litCodes.lengths;
   const drev = distCodes.rev;
   const dlen = distCodes.lengths;
-  for (let i = 0; i < count; i++) {
-    const d = tDist[i];
-    if (d === 0) {
-      const b = tLen[i];
-      bw.writeBits(lrev[b], llen[b]);
-    } else {
-      const L = tLen[i];
-      const ls = lenSym[L];
-      const lc = llen[ls];
-      // Fuse the Huffman code and the extra bits into a single write
-      // (≤ 15 + 5 bits for lengths, ≤ 15 + 13 bits for distances).
-      bw.writeBits(lrev[ls] | ((L - lenBase[L]) << lc), lc + lenExtraCnt[L]);
-      const ds = distSym[d];
-      const dc = dlen[ds];
-      bw.writeBits(drev[ds] | ((d - DIST_BASE[ds]) << dc), dc + distExtraCnt[d]);
+  // The bit buffer lives in locals and is flushed two bytes at a time, so it
+  // holds fewer than 16 bits before every append of at most 15 bits.
+  let bitBuf = bw.bitBuf;
+  let bitCnt = bw.bitCnt;
+  let len = bw.len;
+  const limit = bw.limit;
+  for (let i = 0; i < count;) {
+    const end = i + TOKEN_CHUNK < count ? i + TOKEN_CHUNK : count;
+    bw.len = len;
+    if (len > limit) throw new SizeLimitExceeded();
+    bw.reserve(TOKEN_CHUNK * 6 + 8);
+    const buf = bw.buf;
+    for (; i < end; i++) {
+      const d = tDist[i];
+      if (d === 0) {
+        const b = tLen[i];
+        bitBuf |= lrev[b] << bitCnt;
+        bitCnt += llen[b];
+      } else {
+        const L = tLen[i];
+        const ls = lenSym[L];
+        bitBuf |= lrev[ls] << bitCnt;
+        bitCnt += llen[ls];
+        if (bitCnt >= 16) {
+          buf[len] = bitBuf;
+          buf[len + 1] = bitBuf >>> 8;
+          len += 2;
+          bitBuf >>>= 16;
+          bitCnt -= 16;
+        }
+        bitBuf |= (L - lenBase[L]) << bitCnt;
+        bitCnt += lenExtraCnt[L];
+        if (bitCnt >= 16) {
+          buf[len] = bitBuf;
+          buf[len + 1] = bitBuf >>> 8;
+          len += 2;
+          bitBuf >>>= 16;
+          bitCnt -= 16;
+        }
+        const ds = distSym[d];
+        bitBuf |= drev[ds] << bitCnt;
+        bitCnt += dlen[ds];
+        if (bitCnt >= 16) {
+          buf[len] = bitBuf;
+          buf[len + 1] = bitBuf >>> 8;
+          len += 2;
+          bitBuf >>>= 16;
+          bitCnt -= 16;
+        }
+        bitBuf |= (d - DIST_BASE_T[ds]) << bitCnt;
+        bitCnt += distExtraCnt[d];
+      }
+      if (bitCnt >= 16) {
+        buf[len] = bitBuf;
+        buf[len + 1] = bitBuf >>> 8;
+        len += 2;
+        bitBuf >>>= 16;
+        bitCnt -= 16;
+      }
     }
   }
+  // Hand back fewer than eight pending bits, as writeBits expects.
+  if (bitCnt >= 8) {
+    bw.buf[len++] = bitBuf;
+    bitBuf >>>= 8;
+    bitCnt -= 8;
+  }
+  bw.len = len;
+  bw.bitBuf = bitBuf;
+  bw.bitCnt = bitCnt;
+  if (len > limit) throw new SizeLimitExceeded();
   bw.writeBits(lrev[256], llen[256]);
 }
 
@@ -996,10 +1052,19 @@ function deflateInto(bw: BitWriter | SizeCounter, data: Uint8Array, level: numbe
         count++;
         const end = pos + len;
         const insLimit = end < n - 3 ? end : n - 3; // insert while p + 4 <= n
-        for (let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++) {
-          const h = hashAt(view!, p);
-          prev[p & WINDOW_MASK] = head[h];
-          head[h] = p + base;
+        if (wideMatches) {
+          for (let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++) {
+            const h = hashAt(view!, p);
+            prev[p & WINDOW_MASK] = head[h];
+            head[h] = p + base;
+          }
+        } else {
+          const b = base;
+          for (let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++) {
+            const h = Math.imul(view!.getUint32(p, true), 0x9e3779b1) >>> (32 - HASH_BITS);
+            prev[p & WINDOW_MASK] = head[h];
+            head[h] = p + b;
+          }
         }
         pos = end;
       } else {

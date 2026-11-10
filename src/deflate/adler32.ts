@@ -14,18 +14,18 @@ export function adler32Bytes(data: Uint8Array, output: Uint8Array, seed: number)
   let i = 0;
   const n = data.length;
   while (i < n) {
-    // Process in blocks small enough that the sums cannot overflow 32 bits.
-    const end = Math.min(i + 5552, n);
-    while (i + 8 <= end) {
-      a += data[i]; b += a;
-      a += data[i + 1]; b += a;
-      a += data[i + 2]; b += a;
-      a += data[i + 3]; b += a;
-      a += data[i + 4]; b += a;
-      a += data[i + 5]; b += a;
-      a += data[i + 6]; b += a;
-      a += data[i + 7]; b += a;
-      i += 8;
+    // Blocks of 2048 bytes keep both sums below 2^31 between reductions.
+    const end = Math.min(i + 2048, n);
+    // Four bytes per step: b gains a four times plus the weighted bytes, so
+    // the loop-carried dependency is one addition per sum instead of four.
+    while (i + 4 <= end) {
+      const d0 = data[i];
+      const d1 = data[i + 1];
+      const d2 = data[i + 2];
+      const d3 = data[i + 3];
+      b += (a << 2) + (d0 << 2) + d1 * 3 + (d2 << 1) + d3;
+      a += d0 + d1 + d2 + d3;
+      i += 4;
     }
     while (i < end) {
       a += data[i++];

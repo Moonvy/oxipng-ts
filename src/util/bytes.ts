@@ -21,24 +21,39 @@ export function writeBeU32(value: number, out: Uint8Array, offset: number = 0): 
   out[offset + 3] = value & 0xff;
 }
 
-/** CRC-32 (IEEE 802.3) as used by PNG chunks. */
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
+/** CRC-32 (IEEE 802.3) as used by PNG chunks: four tables for slicing-by-4. */
+const CRC_TABLES = /* @__PURE__ */ (() => {
+  const tables = new Int32Array(1024);
   for (let n = 0; n < 256; n++) {
     let c = n;
     for (let k = 0; k < 8; k++) {
       c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
     }
-    table[n] = c >>> 0;
+    tables[n] = c;
   }
-  return table;
+  for (let n = 0; n < 256; n++) {
+    let c = tables[n];
+    for (let t = 1; t < 4; t++) {
+      c = tables[c & 0xff] ^ (c >>> 8);
+      tables[t * 256 + n] = c;
+    }
+  }
+  return tables;
 })();
 
-export function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  const table = CRC_TABLE;
-  for (let i = 0; i < bytes.length; i++) {
-    crc = table[(crc ^ bytes[i]) & 0xff]! ^ (crc >>> 8);
+/** Continue a CRC-32 over `bytes`; `crc` is the internal (pre-inversion) state. */
+export function crc32Update(crc: number, bytes: Uint8Array): number {
+  const t = CRC_TABLES;
+  const n = bytes.length;
+  let i = 0;
+  for (const end = n - 3; i < end; i += 4) {
+    crc ^= bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24);
+    crc = t[768 + (crc & 0xff)] ^ t[512 + ((crc >>> 8) & 0xff)] ^ t[256 + ((crc >>> 16) & 0xff)] ^ t[crc >>> 24];
   }
-  return (crc ^ 0xffffffff) >>> 0;
+  for (; i < n; i++) crc = t[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  return crc;
+}
+
+export function crc32(bytes: Uint8Array): number {
+  return (crc32Update(-1, bytes) ^ -1) >>> 0;
 }
