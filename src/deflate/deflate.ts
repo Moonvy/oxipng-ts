@@ -121,6 +121,9 @@ const seqCnt = new Int32Array(512);
 // lengths, rather than the fast encoder's eight-byte chain. Packed records
 // store length and distance - 1, including the full 32768-byte distance.
 const treeChildren = new Int32Array(WINDOW * 2);
+// Per candidate ring slot: the keyed position (position + base) that last
+// compared against it while skipping a match interior, and the length found.
+const lcpMemo = new Int32Array(WINDOW * 2);
 const matchStarts = new Uint32Array(OPT_BLOCK_SIZE + 1);
 const matchCache = new Uint32Array(OPT_BLOCK_SIZE * 8);
 let cacheCount = 0;
@@ -393,8 +396,19 @@ function insertTree(
   // Once `nice` bytes match, the original search copies the same children
   // regardless of the rest of the match; no full match length is needed.
   const max = Math.min(nice, data.length - pos);
+  // Consecutive interior positions meet shifted copies of the same
+  // candidates: if `pos - 1` matched `cand - 1` for n bytes, `pos` matches
+  // `cand` for at least n - 1. Reusing that bound skips most of the long
+  // comparisons in repetitive data and yields the same lengths.
+  const key = pos + base;
   while (pos - cand <= WINDOW && depth-- > 0) {
     let len = Math.min(leftLength, rightLength);
+    const before = ((cand - 1) & WINDOW_MASK) * 2;
+    if (lcpMemo[before] === key - 1) {
+      let known = lcpMemo[before + 1] - 1;
+      if (known > max) known = max;
+      if (known > len) len = known;
+    }
     if (pos - cand === knownDistance && knownLength > len) len = knownLength;
     while (len + 4 <= max) {
       const diff = (len === 0 ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
@@ -408,6 +422,8 @@ function insertTree(
       while (len < max && data[pos + len] === data[cand + len]) len++;
     }
     const slot = (cand & WINDOW_MASK) * 2;
+    lcpMemo[slot] = key;
+    lcpMemo[slot + 1] = len;
     if (pos - cand === WINDOW) break;
     if (len >= max) {
       treeChildren[left] = treeChildren[slot];
