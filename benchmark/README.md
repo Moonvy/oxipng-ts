@@ -151,7 +151,7 @@ be considered alongside totals.
 
 The latest ratio optimization replaces the high-level match finder and cost
 model. It reduces output size while increasing compression time; see
-[PERFORMANCE.md](PERFORMANCE.md#latest-phase-preserving-match-alternatives).
+[PERFORMANCE.md](PERFORMANCE.md#third-phase-preserving-match-alternatives).
 Reproduce against the immediately preceding revision:
 
 ```sh
