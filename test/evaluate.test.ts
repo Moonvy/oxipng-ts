@@ -87,6 +87,35 @@ describe('size-only image evaluation', () => {
     }
   });
 
+  it('selects the same candidate when trials are ordered by sampled size', () => {
+    const noisy = image(748);
+    noisy.ihdr = { ...noisy.ihdr, colorType: RGBA };
+    const flat = image(748);
+    flat.ihdr = { ...flat.ihdr, colorType: RGBA };
+    flat.data = flat.data.map((_, i) => (i % 4 === 3 ? (i % 8 < 4 ? 0 : 255) : (i >> 5) & 255));
+    const allFilters = [NONE, SUB, UP, MinSum, Bigrams];
+    for (const candidate of [image(), noisy, flat]) {
+      for (const optimizeAlpha of [false, true]) {
+        for (const finalRound of [false, true]) {
+          const run = (ordered: boolean, filters: FilterStrategy[]) => {
+            const evaluator = new Evaluator(new Deadline(null), filters, compression.libdeflater(6), optimizeAlpha, finalRound, () => {}, ordered);
+            evaluator.tryImage(candidate);
+            return evaluator.getBestCandidate()!;
+          };
+          for (const filters of [allFilters, [...allFilters].reverse()]) {
+            const plain = run(false, filters);
+            const ordered = run(true, filters);
+            expect(ordered.filter).toBe(plain.filter);
+            expect(ordered.filterUsed).toEqual(plain.filterUsed);
+            expect(ordered.estimatedOutputSize).toBe(plain.estimatedOutputSize);
+            expect(ordered.idatData).toEqual(plain.idatData);
+            expect(ordered.filteredData).toEqual(plain.filteredData);
+          }
+        }
+      }
+    }
+  });
+
   it('accounts for palette and transparency chunks in inclusive size limits', () => {
     const candidate = image();
     candidate.ihdr = { ...candidate.ihdr, colorType: indexed([0x00000000, 0xffffffff]) };

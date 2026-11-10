@@ -188,7 +188,10 @@ export function performTrials(
   }
 
   logDebug(`Trying ${filters.length} filters with ${deflaterLabel(opts.deflater)}`);
-  const eval_ = new Evaluator(deadline, filters, opts.deflater, opts.optimizeAlpha, true, (msg) => logTrace(msg));
+  // Every filter gets a full compression with the main deflater here. Start
+  // with the likely winner so the size bound stops the others sooner; for
+  // cheap fast-evaluation trials the sampling would cost as much as it saves.
+  const eval_ = new Evaluator(deadline, filters, opts.deflater, opts.optimizeAlpha, true, (msg) => logTrace(msg), true);
   if (maxSize !== undefined) eval_.setBestSize(maxSize);
   eval_.tryImage(image);
   return eval_.getBestCandidate();
