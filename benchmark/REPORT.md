@@ -1,12 +1,12 @@
 # oxipng-ts benchmark
 
-Generated: 2026-10-11T16:32:22.288Z
+Generated: 2026-11-11T02:17:10.748Z
 
-- Rust: **oxipng 10.2.1** (`oxipng`, startup ≈ 4.5 ms)
-- Node: **oxipng-ts 0.1.0** (`/usr/local/bin/node /Users/yarna/Project/Test/oxipng-ts/dist/js/cli.js`, startup ≈ 37.2 ms)
-- Porffor: **oxipng-ts 0.1.0** (`/Users/yarna/Project/Test/oxipng-ts/dist/bin/oxipng-ts-porffor`, startup ≈ 3.2 ms; compiler unknown, mode: unknown (external binary))
-- ScriptC: **oxipng-ts 0.1.0** (`/Users/yarna/Project/Test/oxipng-ts/dist/bin/oxipng-ts-scriptc`, startup ≈ 3.8 ms; compiler 0.2.8, mode: static (LLVM, no JavaScript engine))
-- Host: darwin/arm64, Apple M3 Pro, Node v26.7.0
+- Rust: **oxipng 10.2.1** (`oxipng`, startup ≈ 5.3 ms)
+- Node: **oxipng-ts 0.1.1** (`/usr/local/bin/node /Users/yarna/Project/Test/oxipng-ts/dist/js/cli.js`, startup ≈ 47.6 ms)
+- Porffor: **oxipng-ts 0.1.0** (`/Users/yarna/Project/Test/oxipng-ts/dist/bin/oxipng-ts-porffor`, startup ≈ 4.1 ms; compiler unknown, mode: unknown (external binary))
+- ScriptC: **oxipng-ts 0.1.0** (`/Users/yarna/Project/Test/oxipng-ts/dist/bin/oxipng-ts-scriptc`, startup ≈ 4.7 ms; compiler 0.2.8, mode: static (LLVM, no JavaScript engine))
+- Host: darwin/arm64, Apple M3 Pro, Node v26.11.1
 - Options: `-o 2` applied identically to all 4 tools
 - Timing: 3 fresh processes per image, no warmup; discard the fastest run and average the remaining 2, with startup included
 - Startup: best of 3 fresh processes compressing the 1×1 PNG at `test/files/fully_optimized.png`; no warmup
@@ -33,23 +33,23 @@ Ratios compare summed elapsed time across all images; lower is faster.
 
 | File | Rust | Node | Porffor | ScriptC | Node / Rust | Porffor / Node | ScriptC / Node |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Anime.png | 570.0 ms | 817.5 ms | 4404.2 ms | 3168.0 ms | 1.43× | 5.39× | 3.88× |
-| Game.png | 847.5 ms | 1246.2 ms | 6634.6 ms | 4673.1 ms | 1.47× | 5.32× | 3.75× |
-| Icon0.png | 744.6 ms | 1154.7 ms | 6529.4 ms | 4174.6 ms | 1.55× | 5.65× | 3.62× |
-| Icon1.png | 634.6 ms | 1077.3 ms | 5609.1 ms | 3833.0 ms | 1.70× | 5.21× | 3.56× |
-| Icon2.png | 850.4 ms | 1214.6 ms | 7094.7 ms | 4430.1 ms | 1.43× | 5.84× | 3.65× |
-| Web.png | 940.6 ms | 2258.0 ms | 11292.8 ms | 8147.8 ms | 2.40× | 5.00× | 3.61× |
-| icon-samll.png | 14.4 ms | 79.4 ms | 73.0 ms | 56.2 ms | 5.52× | 0.92× | 0.71× |
-| icon-small2.png | 126.2 ms | 313.7 ms | 1192.4 ms | 773.6 ms | 2.49× | 3.80× | 2.47× |
-| **Total** | 4728.2 ms | 8161.3 ms | 42830.0 ms | 29256.5 ms | 1.73× | 5.25× | 3.58× |
+| Anime.png | 570.3 ms | 748.9 ms | 4906.0 ms | 3242.5 ms | 1.31× | 6.55× | 4.33× |
+| Game.png | 866.8 ms | 1125.1 ms | 6774.0 ms | 4816.7 ms | 1.30× | 6.02× | 4.28× |
+| Icon0.png | 758.5 ms | 1050.6 ms | 6632.7 ms | 4257.5 ms | 1.38× | 6.31× | 4.05× |
+| Icon1.png | 645.9 ms | 946.3 ms | 5723.6 ms | 3904.2 ms | 1.47× | 6.05× | 4.13× |
+| Icon2.png | 862.0 ms | 1114.6 ms | 7116.6 ms | 4424.1 ms | 1.29× | 6.38× | 3.97× |
+| Web.png | 959.4 ms | 1696.6 ms | 11422.1 ms | 8395.8 ms | 1.77× | 6.73× | 4.95× |
+| icon-samll.png | 22.5 ms | 78.8 ms | 74.8 ms | 57.5 ms | 3.51× | 0.95× | 0.73× |
+| icon-small2.png | 128.2 ms | 285.0 ms | 1211.7 ms | 788.8 ms | 2.22× | 4.25× | 2.77× |
+| **Total** | 4813.7 ms | 7045.8 ms | 43861.5 ms | 29887.0 ms | 1.46× | 6.23× | 4.24× |
 
 ## Summary
 
 - **Output size:** Node output is 103.66% of Rust (+175034 bytes).
 - **Porffor parity:** all 8 outputs are byte-for-byte identical to Node, checked outside the timed region; the benchmark fails on a mismatch.
-- **Porffor time:** 42830.0 ms, **5.25×** Node and **9.06×** Rust.
+- **Porffor time:** 43861.5 ms, **6.23×** Node and **9.11×** Rust.
 - **ScriptC parity:** all 8 outputs are byte-for-byte identical to Node, checked outside the timed region; the benchmark fails on a mismatch.
-- **ScriptC time:** 29256.5 ms, **3.58×** Node and **6.19×** Rust.
+- **ScriptC time:** 29887.0 ms, **4.24×** Node and **6.21×** Rust.
 
 ## Caveats
 
