@@ -14,7 +14,7 @@ const root = join(here, '..');
 const settings = { levels: [2], runs: 3, warmup: 0, 'sample-dir': join(here, 'sample'), 'output-dir': here };
 const args = process.argv.slice(2);
 if (args.includes('--help')) {
-  console.log('Usage: npm run benchmark:runtime -- [--opt 0–6 | --levels 0,1,2,3,4,5,6] [--runs 3] [--warmup 0] [--sample-dir DIR] [--output-dir DIR]\nRequires Rust oxipng, Node, Bun and Deno. Overrides: OXIPNG_BIN, NODE_BIN, BUN_BIN, DENO_BIN.');
+  console.log('Usage: npm run benchmark:runtime -- [--opt 0–6 | --levels 0,1,2,3,4,5,6] [--runs 3] [--warmup 0] [--sample-dir DIR] [--output-dir DIR]\nRequires Rust oxipng, Node, Bun and Deno. Overrides: OXIPNG_BIN, NODE_BIN, BUN_BIN, DENO_BIN. Set BUN_AOT_BIN to include an AOT executable and BUN_AOT_VERSION to label it.');
   process.exit(0);
 }
 if (args.includes('--opt') && args.includes('--levels')) throw new Error('Use either --opt or --levels');
@@ -44,6 +44,7 @@ const engines = [
   { id: 'bun', label: 'Bun', bin: process.env.BUN_BIN || 'bun', prefix: [cli] },
   { id: 'deno', label: 'Deno', bin: process.env.DENO_BIN || 'deno', prefix: ['run', '--no-remote', '--no-npm', '--allow-read', '--allow-write', cli] },
 ];
+if (process.env.BUN_AOT_BIN) engines.push({ id: 'bun-aot', label: 'Bun AOT', bin: process.env.BUN_AOT_BIN, prefix: [], version: process.env.BUN_AOT_VERSION || 'AOT executable' });
 for (const engine of engines) engine.version ??= version(engine.bin);
 const files = readdirSync(settings['sample-dir']).filter(name => /\.(png|apng)$/i.test(name)).sort();
 if (!files.length) throw new Error('No PNG/APNG samples found');
@@ -93,7 +94,7 @@ try {
       const samples = Object.fromEntries(engines.map(e => [e.id, []]));
       const outputs = {};
       for (let round = -settings.warmup; round < settings.runs; round++) {
-        // Rotate all four engines to reduce fixed-order bias.
+        // Rotate engines to reduce fixed-order bias.
         const offset = ((round + settings.warmup + fileIndex + level) % engines.length);
         const order = [...engines.slice(offset), ...engines.slice(0, offset)];
         for (const engine of order) {
@@ -105,7 +106,7 @@ try {
           outputs[engine.id] = bytes;
           if (round >= 0) samples[engine.id].push(ms);
         }
-        for (const id of ['bun', 'deno']) if (!outputs.node.equals(outputs[id])) throw new Error(`${name} -o ${level}: ${id} output differs from Node`);
+        for (const id of ['bun', 'deno', ...(process.env.BUN_AOT_BIN ? ['bun-aot'] : [])]) if (!outputs.node.equals(outputs[id])) throw new Error(`${name} -o ${level}: ${id} output differs from Node`);
       }
       const measurements = Object.fromEntries(engines.map(e => [e.id, { bytes: outputs[e.id].length, medianMs: median(samples[e.id]), samplesMs: samples[e.id] }]));
       rows.push({ name, level, inputBytes: input.length, measurements });
