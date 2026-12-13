@@ -83,8 +83,8 @@ export function porfforCompatibleSource(source, fileName, program) {
   }]);
   try {
     // Search and insertion both use bounded prefix/word comparisons in the
-    // binary-tree matcher. All 20 loads use the checked native reader.
-    if (isDeflate && wordReads !== 20) throw new Error(`DEFLATE word reads changed (${wordReads}); review the native reader contract.`);
+    // binary-tree matcher. All 23 loads use the checked native reader.
+    if (isDeflate && wordReads !== 23) throw new Error(`DEFLATE word reads changed (${wordReads}); review the native reader contract.`);
     return ts.createPrinter().printFile(transformed.transformed[0]);
   }
   finally { transformed.dispose(); }

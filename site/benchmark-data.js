@@ -4,6 +4,7 @@ export const ENGINES = [
   { id: 'node', label: 'Node.js', color: '#8fbe85', sizeKey: 'tsSize', timeKey: 'tsCliMs' },
   { id: 'porffor', label: 'Porffor', color: '#b69bd2', sizeKey: 'porfforSize', timeKey: 'porfforMs' },
   { id: 'scriptc', label: 'ScriptC', color: '#8ebac6', sizeKey: 'scriptcSize', timeKey: 'scriptcMs' },
+  { id: 'tsn', label: 'tsn', color: '#dfb463', sizeKey: 'tsnSize', timeKey: 'tsnMs' },
 ];
 
 function number(value, label, minimum = 0) {
@@ -55,6 +56,7 @@ export function normalizeBenchmark(report) {
     node: report.ts?.cliStartupMs ?? report.totals?.tsCliStartupMs,
     porffor: report.porffor?.startupMs ?? report.totals?.porfforStartupMs,
     scriptc: report.scriptc?.startupMs ?? report.totals?.scriptcStartupMs,
+    tsn: report.tsn?.startupMs ?? report.totals?.tsnStartupMs,
   };
   const startups = activeEngines.map(engine => {
     const value = startupValues[engine.id];
@@ -76,6 +78,7 @@ export function normalizeBenchmark(report) {
       node: `Node.js ${environment.node ?? ''}`.trim(),
       porffor: report.porffor?.version ?? 'Porffor',
       scriptc: report.scriptc?.version ?? 'ScriptC',
+      tsn: report.tsn?.version ?? 'tsn',
     },
     matchingTs: report.rows.every(row => activeEngines.filter(engine => !['rust', 'node'].includes(engine.id))
       .every(engine => row[`${engine.id}MatchesTs`] === true)),

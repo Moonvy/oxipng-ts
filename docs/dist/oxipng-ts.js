@@ -232,6 +232,15 @@ class BitWriter {
         this.buf = next;
         this.capacity = c;
     }
+    reserve(extra) {
+        if (this.len + extra <= this.capacity) return;
+        let c = this.capacity;
+        while(this.len + extra > c)c *= 2;
+        const next = new Uint8Array(c);
+        next.set(this.buf.subarray(0, this.len));
+        this.buf = next;
+        this.capacity = c;
+    }
     skip(n) {
         this.alignToByte();
         this.ensure(n);
@@ -282,25 +291,15 @@ function adler32Bytes(data, output, seed) {
     let i = 0;
     const n = data.length;
     while(i < n){
-        const end = Math.min(i + 5552, n);
-        while(i + 8 <= end){
-            a += data[i];
-            b += a;
-            a += data[i + 1];
-            b += a;
-            a += data[i + 2];
-            b += a;
-            a += data[i + 3];
-            b += a;
-            a += data[i + 4];
-            b += a;
-            a += data[i + 5];
-            b += a;
-            a += data[i + 6];
-            b += a;
-            a += data[i + 7];
-            b += a;
-            i += 8;
+        const end = Math.min(i + 2048, n);
+        while(i + 4 <= end){
+            const d0 = data[i];
+            const d1 = data[i + 1];
+            const d2 = data[i + 2];
+            const d3 = data[i + 3];
+            b += (a << 2) + (d0 << 2) + 3 * d1 + (d2 << 1) + d3;
+            a += d0 + d1 + d2 + d3;
+            i += 4;
         }
         while(i < end){
             a += data[i++];
@@ -318,41 +317,8 @@ const MAX_SYMBOLS = 286;
 const hWeight = new Float64Array(2 * MAX_SYMBOLS);
 const hParent = new Int32Array(2 * MAX_SYMBOLS);
 const hDepth = new Uint16Array(2 * MAX_SYMBOLS);
-const hHeap = new Int32Array(2 * MAX_SYMBOLS);
 const hSyms = new Int32Array(MAX_SYMBOLS);
-let hHeapSize = 0;
-function hLess(a, b) {
-    return hWeight[a] < hWeight[b] || hWeight[a] === hWeight[b] && a < b;
-}
-function hPush(x) {
-    let i = hHeapSize++;
-    while(i > 0){
-        const p = i - 1 >> 1;
-        if (!hLess(x, hHeap[p])) break;
-        hHeap[i] = hHeap[p];
-        i = p;
-    }
-    hHeap[i] = x;
-}
-function hPop() {
-    const top = hHeap[0];
-    hHeapSize--;
-    hReplaceRoot(hHeap[hHeapSize]);
-    return top;
-}
-function hReplaceRoot(node) {
-    let i = 0;
-    for(;;){
-        const l = 2 * i + 1;
-        if (l >= hHeapSize) break;
-        const r = l + 1;
-        const child = r < hHeapSize && hLess(hHeap[r], hHeap[l]) ? r : l;
-        if (!hLess(hHeap[child], node)) break;
-        hHeap[i] = hHeap[child];
-        i = child;
-    }
-    hHeap[i] = node;
-}
+const hSorted = new Float64Array(MAX_SYMBOLS);
 function optimalLengths(freq, add) {
     const n = freq.length;
     const lens = new Uint8Array(n);
@@ -363,20 +329,25 @@ function optimalLengths(freq, add) {
         lens[hSyms[0]] = 1;
         return lens;
     }
-    const N = 2 * k;
-    hParent.fill(-1, 0, N);
-    for(let i = 0; i < k; i++)hWeight[i] = freq[hSyms[i]] + add;
-    hHeapSize = 0;
-    for(let i = 0; i < k; i++)hPush(i);
+    for(let i = 0; i < k; i++){
+        const w = freq[hSyms[i]] + add;
+        hWeight[i] = w;
+        hSorted[i] = 512 * w + i;
+    }
+    hSorted.subarray(0, k).sort();
+    let leaf = 0;
+    let queue = k;
     let next = k;
-    while(hHeapSize > 1){
-        const a = hPop();
-        const b = hHeap[0];
-        const node = next++;
-        hWeight[node] = hWeight[a] + hWeight[b];
-        hParent[a] = node;
-        hParent[b] = node;
-        hReplaceRoot(node);
+    const last = 2 * k - 1;
+    while(next < last){
+        let a;
+        a = leaf < k && (queue >= next || hWeight[hSorted[leaf] % 512] <= hWeight[queue]) ? hSorted[leaf++] % 512 : queue++;
+        let b;
+        b = leaf < k && (queue >= next || hWeight[hSorted[leaf] % 512] <= hWeight[queue]) ? hSorted[leaf++] % 512 : queue++;
+        hWeight[next] = hWeight[a] + hWeight[b];
+        hParent[a] = next;
+        hParent[b] = next;
+        next++;
     }
     hDepth[next - 1] = 0;
     for(let i = next - 2; i >= 0; i--)hDepth[i] = hDepth[hParent[i]] + 1;
@@ -580,6 +551,13 @@ const DIST_EXTRA = [
     13,
     13
 ];
+const LENGTH_BASE_T = /* @__PURE__ */ Uint16Array.from(LENGTH_BASE);
+const LENGTH_EXTRA_T = /* @__PURE__ */ Uint8Array.from(LENGTH_EXTRA);
+const DIST_BASE_T = /* @__PURE__ */ Uint16Array.from(DIST_BASE);
+const DIST_EXTRA_T = /* @__PURE__ */ Uint8Array.from(DIST_EXTRA);
+const LIT_BITS = 10;
+const DIST_BITS = 8;
+const CL_BITS = 7;
 class BitReader {
     pos = 0;
     bitBuf = 0;
@@ -588,32 +566,27 @@ class BitReader {
     constructor(src){
         this.src = src;
     }
-    bit() {
-        if (0 === this.bitCnt) {
-            if (this.pos >= this.src.length) throw PngError.invalidData();
-            this.bitBuf = this.src[this.pos++];
-            this.bitCnt = 8;
-        }
-        const b = 1 & this.bitBuf;
-        this.bitBuf >>= 1;
-        this.bitCnt--;
-        return b;
-    }
     bits(count) {
-        let v = 0;
-        for(let i = 0; i < count; i++)v |= this.bit() << i;
+        if (this.bitCnt < count) {
+            const src = this.src;
+            while(this.bitCnt <= 23 && this.pos < src.length){
+                this.bitBuf |= src[this.pos++] << this.bitCnt;
+                this.bitCnt += 8;
+            }
+            if (this.bitCnt < count) throw PngError.invalidData();
+        }
+        const v = this.bitBuf & (1 << count) - 1;
+        this.bitBuf >>>= count;
+        this.bitCnt -= count;
         return v;
     }
     alignToByte() {
+        this.pos -= this.bitCnt >>> 3;
+        this.bitBuf = 0;
         this.bitCnt = 0;
     }
-    byte() {
-        if (0 !== this.bitCnt) throw PngError.invalidData();
-        if (this.pos >= this.src.length) throw PngError.invalidData();
-        return this.src[this.pos++];
-    }
 }
-function buildHuffman(lengths, n) {
+function buildHuffman(lengths, n, tableBits) {
     const counts = new Uint16Array(16);
     for(let i = 0; i < n; i++)counts[lengths[i]]++;
     counts[0] = 0;
@@ -629,17 +602,35 @@ function buildHuffman(lengths, n) {
         const l = lengths[s];
         if (0 !== l) symbols[cursor[l]++] = s;
     }
+    const size = 1 << tableBits;
+    const table = new Uint16Array(size);
+    let first = 0;
+    for(let len = 1; len <= tableBits; len++){
+        const count = counts[len];
+        const limit = 1 << len;
+        for(let j = 0; j < count; j++){
+            const code = first + j;
+            if (code >= limit) break;
+            let rev = 0;
+            for(let k = 0; k < len; k++)rev |= (code >>> k & 1) << len - 1 - k;
+            const entry = symbols[offs[len] + j] << 4 | len;
+            for(let k = rev; k < size; k += limit)table[k] = entry;
+        }
+        first = first + count << 1;
+    }
     return {
         counts,
-        symbols
+        symbols,
+        table,
+        tableBits
     };
 }
-function decodeSymbol(r, h) {
+function decodeSlow(r, h) {
     let code = 0;
     let first = 0;
     let index = 0;
     for(let len = 1; len <= 15; len++){
-        code |= r.bit();
+        code |= r.bits(1);
         const count = h.counts[len];
         if (code - first < count) return h.symbols[index + (code - first)];
         index += count;
@@ -647,6 +638,23 @@ function decodeSymbol(r, h) {
         code <<= 1;
     }
     throw PngError.invalidData();
+}
+function decodeSymbol(r, h) {
+    if (r.bitCnt < 15) {
+        const src = r.src;
+        while(r.bitCnt <= 23 && r.pos < src.length){
+            r.bitBuf |= src[r.pos++] << r.bitCnt;
+            r.bitCnt += 8;
+        }
+    }
+    const entry = h.table[r.bitBuf & (1 << h.tableBits) - 1];
+    const len = 15 & entry;
+    if (0 !== len && len <= r.bitCnt) {
+        r.bitBuf >>>= len;
+        r.bitCnt -= len;
+        return entry >>> 4;
+    }
+    return decodeSlow(r, h);
 }
 const CL_ORDER = [
     16,
@@ -679,8 +687,8 @@ function fixedTables() {
         for(let i = 256; i < 280; i++)lit[i] = 7;
         for(let i = 280; i < 288; i++)lit[i] = 8;
         const dist = new Uint8Array(30).fill(5);
-        fixedLit = buildHuffman(lit, 288);
-        fixedDist = buildHuffman(dist, 30);
+        fixedLit = buildHuffman(lit, 288, LIT_BITS);
+        fixedDist = buildHuffman(dist, 30, DIST_BITS);
     }
     return [
         fixedLit,
@@ -690,16 +698,23 @@ function fixedTables() {
 function inflateInto(r, out) {
     let op = 0;
     const cap = out.length;
+    const src = r.src;
+    const srcLen = src.length;
     for(;;){
-        const final = r.bit();
+        const final = r.bits(1);
         const type = r.bits(2);
         if (0 === type) {
             r.alignToByte();
-            const len = r.byte() | r.byte() << 8;
-            const nlen = r.byte() | r.byte() << 8;
+            if (r.pos + 4 > srcLen) throw PngError.invalidData();
+            const len = src[r.pos] | src[r.pos + 1] << 8;
+            const nlen = src[r.pos + 2] | src[r.pos + 3] << 8;
+            r.pos += 4;
             if ((0xffff ^ len) !== nlen) throw PngError.invalidData();
             if (op + len > cap) throw PngError.inflatedDataTooLong(cap);
-            for(let i = 0; i < len; i++)out[op++] = r.byte();
+            if (r.pos + len > srcLen) throw PngError.invalidData();
+            out.set(src.subarray(r.pos, r.pos + len), op);
+            op += len;
+            r.pos += len;
         } else if (1 === type || 2 === type) {
             let litHuff;
             let distHuff;
@@ -710,7 +725,7 @@ function inflateInto(r, out) {
                 const hclen = r.bits(4) + 4;
                 const clLengths = new Uint8Array(19);
                 for(let i = 0; i < hclen; i++)clLengths[CL_ORDER[i]] = r.bits(3);
-                const clHuff = buildHuffman(clLengths, 19);
+                const clHuff = buildHuffman(clLengths, 19, CL_BITS);
                 const lengths = new Uint8Array(hlit + hdist);
                 let i = 0;
                 while(i < hlit + hdist){
@@ -732,28 +747,108 @@ function inflateInto(r, out) {
                         while(rep--)lengths[i++] = 0;
                     }
                 }
-                litHuff = buildHuffman(lengths.subarray(0, hlit), hlit);
-                distHuff = buildHuffman(lengths.subarray(hlit), hdist);
+                litHuff = buildHuffman(lengths.subarray(0, hlit), hlit, LIT_BITS);
+                distHuff = buildHuffman(lengths.subarray(hlit), hdist, DIST_BITS);
             }
+            const litTable = litHuff.table;
+            const distTable = distHuff.table;
+            const litMask = (1 << LIT_BITS) - 1;
+            const distMask = (1 << DIST_BITS) - 1;
+            let pos = r.pos;
+            let bitBuf = r.bitBuf;
+            let bitCnt = r.bitCnt;
             for(;;){
-                const sym = decodeSymbol(r, litHuff);
-                if (256 === sym) break;
+                while(bitCnt <= 23 && pos < srcLen){
+                    bitBuf |= src[pos++] << bitCnt;
+                    bitCnt += 8;
+                }
+                let entry = litTable[bitBuf & litMask];
+                let len = 15 & entry;
+                let sym;
+                if (0 !== len && len <= bitCnt) {
+                    bitBuf >>>= len;
+                    bitCnt -= len;
+                    sym = entry >>> 4;
+                } else {
+                    r.pos = pos;
+                    r.bitBuf = bitBuf;
+                    r.bitCnt = bitCnt;
+                    sym = decodeSlow(r, litHuff);
+                    pos = r.pos;
+                    bitBuf = r.bitBuf;
+                    bitCnt = r.bitCnt;
+                }
                 if (sym < 256) {
                     if (op >= cap) throw PngError.inflatedDataTooLong(cap);
                     out[op++] = sym;
+                    continue;
+                }
+                if (256 === sym) break;
+                const li = sym - 257;
+                if (li >= LENGTH_BASE.length) throw PngError.invalidData();
+                let length = LENGTH_BASE_T[li];
+                let extra = LENGTH_EXTRA_T[li];
+                if (0 !== extra) {
+                    if (bitCnt < extra) {
+                        while(bitCnt <= 23 && pos < srcLen){
+                            bitBuf |= src[pos++] << bitCnt;
+                            bitCnt += 8;
+                        }
+                        if (bitCnt < extra) throw PngError.invalidData();
+                    }
+                    length += bitBuf & (1 << extra) - 1;
+                    bitBuf >>>= extra;
+                    bitCnt -= extra;
+                }
+                while(bitCnt <= 23 && pos < srcLen){
+                    bitBuf |= src[pos++] << bitCnt;
+                    bitCnt += 8;
+                }
+                entry = distTable[bitBuf & distMask];
+                len = 15 & entry;
+                let dsym;
+                if (0 !== len && len <= bitCnt) {
+                    bitBuf >>>= len;
+                    bitCnt -= len;
+                    dsym = entry >>> 4;
                 } else {
-                    const li = sym - 257;
-                    if (li >= LENGTH_BASE.length) throw PngError.invalidData();
-                    const length = LENGTH_BASE[li] + (LENGTH_EXTRA[li] ? r.bits(LENGTH_EXTRA[li]) : 0);
-                    const dsym = decodeSymbol(r, distHuff);
-                    if (dsym >= DIST_BASE.length) throw PngError.invalidData();
-                    const dist = DIST_BASE[dsym] + (DIST_EXTRA[dsym] ? r.bits(DIST_EXTRA[dsym]) : 0);
-                    if (dist > op) throw PngError.invalidData();
-                    if (op + length > cap) throw PngError.inflatedDataTooLong(cap);
-                    const from = op - dist;
-                    for(let k = 0; k < length; k++)out[op++] = out[from + k];
+                    r.pos = pos;
+                    r.bitBuf = bitBuf;
+                    r.bitCnt = bitCnt;
+                    dsym = decodeSlow(r, distHuff);
+                    pos = r.pos;
+                    bitBuf = r.bitBuf;
+                    bitCnt = r.bitCnt;
+                }
+                if (dsym >= DIST_BASE.length) throw PngError.invalidData();
+                let dist = DIST_BASE_T[dsym];
+                extra = DIST_EXTRA_T[dsym];
+                if (0 !== extra) {
+                    if (bitCnt < extra) {
+                        while(bitCnt <= 23 && pos < srcLen){
+                            bitBuf |= src[pos++] << bitCnt;
+                            bitCnt += 8;
+                        }
+                        if (bitCnt < extra) throw PngError.invalidData();
+                    }
+                    dist += bitBuf & (1 << extra) - 1;
+                    bitBuf >>>= extra;
+                    bitCnt -= extra;
+                }
+                if (dist > op) throw PngError.invalidData();
+                if (op + length > cap) throw PngError.inflatedDataTooLong(cap);
+                let from = op - dist;
+                if (dist >= length && length >= 24) {
+                    out.copyWithin(op, from, from + length);
+                    op += length;
+                } else {
+                    const end = op + length;
+                    while(op < end)out[op++] = out[from++];
                 }
             }
+            r.pos = pos;
+            r.bitBuf = bitBuf;
+            r.bitCnt = bitCnt;
         } else throw PngError.invalidData();
         if (final) break;
     }
@@ -778,7 +873,6 @@ const MIN_MATCH = 3;
 const MAX_MATCH = 258;
 const HASH_BITS = 15;
 const HASH_SIZE = 1 << HASH_BITS;
-const HASH_MASK = HASH_SIZE - 1;
 const BLOCK_SIZE = 262144;
 const OPT_BLOCK_SIZE = 0xffff;
 const BLOCK_OBSERVATION = 8192;
@@ -857,6 +951,7 @@ for(let s = 0; s < DIST_BASE.length; s++){
         distExtraCnt[d] = DIST_EXTRA[s];
     }
 }
+const deflate_DIST_BASE_T = /* @__PURE__ */ Uint16Array.from(DIST_BASE);
 const deflate_CL_ORDER = [
     16,
     17,
@@ -901,13 +996,12 @@ class SizeCounter {
     }
 }
 const deflate_head = new Int32Array(HASH_SIZE);
-const headEpoch = new Uint32Array(HASH_SIZE);
 const head4 = new Int32Array(HASH_SIZE);
-const head4Epoch = new Uint32Array(HASH_SIZE);
 const head3 = new Int32Array(HASH_SIZE);
-const head3Epoch = new Uint32Array(HASH_SIZE);
 let wideMatches = false;
-let epoch = 0;
+let deflate_base = WINDOW + 1;
+let nextBase = WINDOW + 1;
+const NIL = -(WINDOW + 1);
 const deflate_prev = new Int32Array(WINDOW);
 const tLen = new Uint16Array(BLOCK_SIZE + MAX_MATCH);
 const tDist = new Uint16Array(BLOCK_SIZE + MAX_MATCH);
@@ -918,6 +1012,7 @@ const seqSym = new Int32Array(512);
 const seqVal = new Int32Array(512);
 const seqCnt = new Int32Array(512);
 const treeChildren = new Int32Array(2 * WINDOW);
+const lcpMemo = new Int32Array(2 * WINDOW);
 const matchStarts = new Uint32Array(OPT_BLOCK_SIZE + 1);
 const matchCache = new Uint32Array(8 * OPT_BLOCK_SIZE);
 let cacheCount = 0;
@@ -936,69 +1031,73 @@ const blockHistogram = new Uint32Array(256);
 const observationHistogram = new Uint32Array(256);
 function hashAt(view, p) {
     const h = view.getUint32(p, true);
-    if (wideMatches) {
-        const h3 = Math.imul(0xffffff & h, 0x9e3779b1) >>> 32 - HASH_BITS;
-        head3[h3] = p;
-        head3Epoch[h3] = epoch;
-        const h4 = Math.imul(h, 0x9e3779b1) >>> 32 - HASH_BITS;
-        head4[h4] = p;
-        head4Epoch[h4] = epoch;
-        if (p + 8 <= view.byteLength) return (Math.imul(h, 0x9e3779b1) ^ Math.imul(view.getUint32(p + 4, true), 0x85ebca6b)) >>> 32 - HASH_BITS;
-    }
-    return Math.imul(h, 0x9e3779b1) >>> 32 - HASH_BITS & HASH_MASK;
+    const h4 = Math.imul(h, 0x9e3779b1) >>> 32 - HASH_BITS;
+    head3[Math.imul(0xffffff & h, 0x9e3779b1) >>> 32 - HASH_BITS] = p + deflate_base;
+    head4[h4] = p + deflate_base;
+    if (p + 8 <= view.byteLength) return (Math.imul(h, 0x9e3779b1) ^ Math.imul(view.getUint32(p + 4, true), 0x85ebca6b)) >>> 32 - HASH_BITS;
+    return h4;
 }
-function findMatch(data, view, n, pos, chain, nice, insert) {
-    let bestLen = 0;
-    let bestDist = 0;
+function findMatch(data, view, n, pos, chain, nice, prime) {
     const remaining = n - pos;
     if (remaining < 4) return 0;
     const maxLen = remaining < MAX_MATCH ? remaining : MAX_MATCH;
-    {
-        const firstWord = view.getUint32(pos, true);
-        const h = Math.imul(firstWord, 0x9e3779b1) >>> 32 - HASH_BITS & HASH_MASK;
-        let cand = headEpoch[h] === epoch ? deflate_head[h] : -1;
-        let depth = chain;
-        let bestWord = 0;
-        let bestByte = data[pos];
-        while(cand >= 0 && depth-- > 0 && pos - cand <= WINDOW){
-            if (data[cand + bestLen] === bestByte) {
-                let l = 0;
-                if (view.getUint32(cand, true) === firstWord) {
-                    if (bestLen > 3 && view.getUint32(cand + bestLen - 3, true) !== bestWord) {
-                        cand = deflate_prev[cand & WINDOW_MASK];
-                        continue;
-                    }
-                    l = 4;
-                    while(l + 4 <= maxLen){
-                        const diff = view.getUint32(pos + l, true) ^ view.getUint32(cand + l, true);
-                        if (0 !== diff) {
-                            l += 31 - Math.clz32(diff & -diff) >>> 3;
-                            break;
-                        }
-                        l += 4;
-                    }
-                } else if (bestLen >= 3) {
-                    cand = deflate_prev[cand & WINDOW_MASK];
+    const firstWord = view.getUint32(pos, true);
+    const h = Math.imul(firstWord, 0x9e3779b1) >>> 32 - HASH_BITS;
+    const b = deflate_base;
+    const first = deflate_head[h];
+    let cand = first - b;
+    let bestLen = 0;
+    let bestDist = 0;
+    let bestWord = 0;
+    let bestByte = data[pos];
+    if (0 !== prime && prime < maxLen) {
+        bestLen = prime;
+        bestByte = data[pos + prime];
+        if (prime > 3) bestWord = view.getUint32(pos + prime - 3, true);
+    }
+    let depth = chain;
+    while(depth-- > 0 && pos - cand <= WINDOW){
+        if (data[cand + bestLen] === bestByte) {
+            let l = 0;
+            if (view.getUint32(cand, true) === firstWord) {
+                if (bestLen > 3 && view.getUint32(cand + bestLen - 3, true) !== bestWord) {
+                    cand = deflate_prev[cand & WINDOW_MASK] - b;
                     continue;
                 }
-                while(l < maxLen && data[cand + l] === data[pos + l])l++;
-                if (l > bestLen) {
-                    bestLen = l;
-                    bestDist = pos - cand;
-                    if (l >= nice || l >= maxLen) break;
-                    bestByte = data[pos + l];
-                    if (l > 3) bestWord = view.getUint32(pos + l - 3, true);
+                l = 4;
+                while(l + 4 <= maxLen){
+                    const diff = view.getUint32(pos + l, true) ^ view.getUint32(cand + l, true);
+                    if (0 !== diff) {
+                        l += 31 - Math.clz32(diff & -diff) >>> 3;
+                        break;
+                    }
+                    l += 4;
                 }
+            } else if (bestLen >= 3) {
+                cand = deflate_prev[cand & WINDOW_MASK] - b;
+                continue;
             }
-            cand = deflate_prev[cand & WINDOW_MASK];
+            while(l < maxLen && data[cand + l] === data[pos + l])l++;
+            if (l > bestLen) {
+                bestLen = l;
+                bestDist = pos - cand;
+                if (l >= nice || l >= maxLen) break;
+                bestByte = data[pos + l];
+                if (l > 3) bestWord = view.getUint32(pos + l - 3, true);
+            }
         }
-        if (insert) {
-            deflate_prev[pos & WINDOW_MASK] = headEpoch[h] === epoch ? deflate_head[h] : -1;
-            headEpoch[h] = epoch;
-            deflate_head[h] = pos;
-        }
+        cand = deflate_prev[cand & WINDOW_MASK] - b;
     }
-    return 0 === bestLen ? 0 : bestLen << 16 | bestDist - 1;
+    if (undoLogging) {
+        undoLog[undoCount] = h;
+        undoLog[undoCount + 1] = first;
+        undoLog[undoCount + 2] = pos & WINDOW_MASK;
+        undoLog[undoCount + 3] = deflate_prev[pos & WINDOW_MASK];
+        undoCount += 4;
+    }
+    deflate_prev[pos & WINDOW_MASK] = first;
+    deflate_head[h] = pos + b;
+    return 0 === bestDist ? 0 : bestLen << 16 | bestDist - 1;
 }
 function extendMatch(data, view, pos, cand, max) {
     let len = 4;
@@ -1013,35 +1112,40 @@ function extendMatch(data, view, pos, cand, max) {
     while(len < max && data[pos + len] === data[cand + len])len++;
     return len;
 }
-function findWideMatch(data, view, end, pos, chain, nice) {
+function findWideMatch(data, view, end, pos, chain, nice, prime) {
     const remaining = end - pos;
     if (remaining < 3) return 0;
+    const b = deflate_base;
     const first = remaining >= 4 ? view.getUint32(pos, true) : data[pos] | data[pos + 1] << 8 | data[pos + 2] << 16;
     const h3 = Math.imul(0xffffff & first, 0x9e3779b1) >>> 32 - HASH_BITS;
-    const short = head3Epoch[h3] === epoch ? head3[h3] : -1;
+    const short = head3[h3] - b;
     let bestLen = 0;
     let bestDist = 0;
-    if (short >= 0 && pos - short <= WINDOW && data[short] === data[pos] && data[short + 1] === data[pos + 1] && data[short + 2] === data[pos + 2]) {
+    const max = remaining < MAX_MATCH ? remaining : MAX_MATCH;
+    if (prime >= max) prime = 0;
+    if (0 === prime && pos - short <= WINDOW && data[short] === data[pos] && data[short + 1] === data[pos + 1] && data[short + 2] === data[pos + 2]) {
         bestLen = 3;
         bestDist = pos - short;
     }
-    head3[h3] = pos;
-    head3Epoch[h3] = epoch;
+    head3[h3] = pos + b;
     if (remaining >= 4) {
-        const max = Math.min(MAX_MATCH, remaining);
         const h4 = Math.imul(first, 0x9e3779b1) >>> 32 - HASH_BITS;
-        const near = head4Epoch[h4] === epoch ? head4[h4] : -1;
-        if (near >= 0 && pos - near <= WINDOW && view.getUint32(near, true) === first) {
-            bestLen = extendMatch(data, view, pos, near, max);
-            bestDist = pos - near;
+        const near = head4[h4] - b;
+        if (pos - near <= WINDOW && view.getUint32(near, true) === first && (0 === prime || data[near + prime] === data[pos + prime])) {
+            const len = extendMatch(data, view, pos, near, max);
+            if (len > prime) {
+                bestLen = len;
+                bestDist = pos - near;
+            }
         }
-        head4[h4] = pos;
-        head4Epoch[h4] = epoch;
+        head4[h4] = pos + b;
         if (remaining >= 8) {
             const h8 = (Math.imul(first, 0x9e3779b1) ^ Math.imul(view.getUint32(pos + 4, true), 0x85ebca6b)) >>> 32 - HASH_BITS;
-            let cand = headEpoch[h8] === epoch ? deflate_head[h8] : -1;
+            const top = deflate_head[h8];
+            let cand = top - b;
             let depth = chain;
-            while(bestLen < nice && bestLen < max && cand >= 0 && pos - cand <= WINDOW && depth-- > 0){
+            if (bestLen < prime) bestLen = prime;
+            while(bestLen < nice && bestLen < max && pos - cand <= WINDOW && depth-- > 0){
                 if (data[cand + bestLen] === data[pos + bestLen] && view.getUint32(cand, true) === first) {
                     const len = extendMatch(data, view, pos, cand, max);
                     if (len > bestLen) {
@@ -1049,39 +1153,37 @@ function findWideMatch(data, view, end, pos, chain, nice) {
                         bestDist = pos - cand;
                     }
                 }
-                cand = deflate_prev[cand & WINDOW_MASK];
+                cand = deflate_prev[cand & WINDOW_MASK] - b;
             }
-            deflate_prev[pos & WINDOW_MASK] = headEpoch[h8] === epoch ? deflate_head[h8] : -1;
-            headEpoch[h8] = epoch;
-            deflate_head[h8] = pos;
+            deflate_prev[pos & WINDOW_MASK] = top;
+            deflate_head[h8] = pos + b;
         }
     }
-    return 0 === bestLen ? 0 : bestLen << 16 | bestDist - 1;
+    return 0 === bestDist ? 0 : bestLen << 16 | bestDist - 1;
 }
 function cacheMatches(data, view, pos, end, depth, nice) {
     const remaining = end - pos;
     if (remaining < 3) return 0;
     const first = remaining >= 4 ? view.getUint32(pos, true) : data[pos] | data[pos + 1] << 8 | data[pos + 2] << 16;
     const h3 = Math.imul(0xffffff & first, 0x9e3779b1) >>> 32 - HASH_BITS;
-    const short = head3Epoch[h3] === epoch ? head3[h3] : -1;
+    const b = deflate_base;
+    const short = head3[h3] - b;
     let best = 2;
-    if (short >= 0 && pos - short <= WINDOW && data[short] === data[pos] && data[short + 1] === data[pos + 1] && data[short + 2] === data[pos + 2]) {
+    if (pos - short <= WINDOW && data[short] === data[pos] && data[short + 1] === data[pos + 1] && data[short + 2] === data[pos + 2]) {
         best = 3;
         matchCache[cacheCount++] = 196608 | pos - short - 1;
     }
-    head3[h3] = pos;
-    head3Epoch[h3] = epoch;
+    head3[h3] = pos + b;
     if (remaining < 4) return best;
     const hash = Math.imul(first, 0x9e3779b1) >>> 32 - HASH_BITS;
-    let cand = headEpoch[hash] === epoch ? deflate_head[hash] : -1;
-    headEpoch[hash] = epoch;
-    deflate_head[hash] = pos;
+    let cand = deflate_head[hash] - b;
+    deflate_head[hash] = pos + b;
     let left = (pos & WINDOW_MASK) * 2;
     let right = left + 1;
     let leftLength = 0;
     let rightLength = 0;
     const max = Math.min(MAX_MATCH, data.length - pos);
-    while(cand >= 0 && pos - cand <= WINDOW && depth-- > 0){
+    while(pos - cand <= WINDOW && depth-- > 0){
         let len = Math.min(leftLength, rightLength);
         while(len + 4 <= max){
             const diff = (0 === len ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
@@ -1116,8 +1218,8 @@ function cacheMatches(data, view, pos, end, depth, nice) {
             rightLength = len;
         }
     }
-    treeChildren[left] = -1;
-    treeChildren[right] = -1;
+    treeChildren[left] = NIL;
+    treeChildren[right] = NIL;
     return best;
 }
 function insertTree(data, view, pos, end, depth, nice, knownDistance, knownLength) {
@@ -1125,20 +1227,25 @@ function insertTree(data, view, pos, end, depth, nice, knownDistance, knownLengt
     if (remaining < 3) return;
     const first = remaining >= 4 ? view.getUint32(pos, true) : data[pos] | data[pos + 1] << 8 | data[pos + 2] << 16;
     const h3 = Math.imul(0xffffff & first, 0x9e3779b1) >>> 32 - HASH_BITS;
-    head3[h3] = pos;
-    head3Epoch[h3] = epoch;
+    head3[h3] = pos + deflate_base;
     if (remaining < 4) return;
     const hash = Math.imul(first, 0x9e3779b1) >>> 32 - HASH_BITS;
-    let cand = headEpoch[hash] === epoch ? deflate_head[hash] : -1;
-    headEpoch[hash] = epoch;
-    deflate_head[hash] = pos;
+    let cand = deflate_head[hash] - deflate_base;
+    deflate_head[hash] = pos + deflate_base;
     let left = (pos & WINDOW_MASK) * 2;
     let right = left + 1;
     let leftLength = 0;
     let rightLength = 0;
     const max = Math.min(nice, data.length - pos);
-    while(cand >= 0 && pos - cand <= WINDOW && depth-- > 0){
+    const key = pos + deflate_base;
+    while(pos - cand <= WINDOW && depth-- > 0){
         let len = Math.min(leftLength, rightLength);
+        const before = (cand - 1 & WINDOW_MASK) * 2;
+        if (lcpMemo[before] === key - 1) {
+            let known = lcpMemo[before + 1] - 1;
+            if (known > max) known = max;
+            if (known > len) len = known;
+        }
         if (pos - cand === knownDistance && knownLength > len) len = knownLength;
         while(len + 4 <= max){
             const diff = (0 === len ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
@@ -1150,6 +1257,8 @@ function insertTree(data, view, pos, end, depth, nice, knownDistance, knownLengt
         }
         if (len + 4 > max) while(len < max && data[pos + len] === data[cand + len])len++;
         const slot = (cand & WINDOW_MASK) * 2;
+        lcpMemo[slot] = key;
+        lcpMemo[slot + 1] = len;
         if (pos - cand === WINDOW) break;
         if (len >= max) {
             treeChildren[left] = treeChildren[slot];
@@ -1168,8 +1277,8 @@ function insertTree(data, view, pos, end, depth, nice, knownDistance, knownLengt
             rightLength = len;
         }
     }
-    treeChildren[left] = -1;
-    treeChildren[right] = -1;
+    treeChildren[left] = NIL;
+    treeChildren[right] = NIL;
 }
 function monotoneMatch(i, first, last, best) {
     let length = 0;
@@ -1473,26 +1582,80 @@ function getFixedCodes() {
     }
     return fixedCodes;
 }
+const TOKEN_CHUNK = 1024;
 function writeTokens(bw, litCodes, distCodes, count) {
     const lrev = litCodes.rev;
     const llen = litCodes.lengths;
     const drev = distCodes.rev;
     const dlen = distCodes.lengths;
-    for(let i = 0; i < count; i++){
-        const d = tDist[i];
-        if (0 === d) {
-            const b = tLen[i];
-            bw.writeBits(lrev[b], llen[b]);
-        } else {
-            const L = tLen[i];
-            const ls = lenSym[L];
-            const lc = llen[ls];
-            bw.writeBits(lrev[ls] | L - lenBase[L] << lc, lc + lenExtraCnt[L]);
-            const ds = distSym[d];
-            const dc = dlen[ds];
-            bw.writeBits(drev[ds] | d - DIST_BASE[ds] << dc, dc + distExtraCnt[d]);
+    let bitBuf = bw.bitBuf;
+    let bitCnt = bw.bitCnt;
+    let len = bw.len;
+    const limit = bw.limit;
+    for(let i = 0; i < count;){
+        const end = i + TOKEN_CHUNK < count ? i + TOKEN_CHUNK : count;
+        bw.len = len;
+        if (len > limit) throw new SizeLimitExceeded();
+        bw.reserve(6 * TOKEN_CHUNK + 8);
+        const buf = bw.buf;
+        for(; i < end; i++){
+            const d = tDist[i];
+            if (0 === d) {
+                const b = tLen[i];
+                bitBuf |= lrev[b] << bitCnt;
+                bitCnt += llen[b];
+            } else {
+                const L = tLen[i];
+                const ls = lenSym[L];
+                bitBuf |= lrev[ls] << bitCnt;
+                bitCnt += llen[ls];
+                if (bitCnt >= 16) {
+                    buf[len] = bitBuf;
+                    buf[len + 1] = bitBuf >>> 8;
+                    len += 2;
+                    bitBuf >>>= 16;
+                    bitCnt -= 16;
+                }
+                bitBuf |= L - lenBase[L] << bitCnt;
+                bitCnt += lenExtraCnt[L];
+                if (bitCnt >= 16) {
+                    buf[len] = bitBuf;
+                    buf[len + 1] = bitBuf >>> 8;
+                    len += 2;
+                    bitBuf >>>= 16;
+                    bitCnt -= 16;
+                }
+                const ds = distSym[d];
+                bitBuf |= drev[ds] << bitCnt;
+                bitCnt += dlen[ds];
+                if (bitCnt >= 16) {
+                    buf[len] = bitBuf;
+                    buf[len + 1] = bitBuf >>> 8;
+                    len += 2;
+                    bitBuf >>>= 16;
+                    bitCnt -= 16;
+                }
+                bitBuf |= d - deflate_DIST_BASE_T[ds] << bitCnt;
+                bitCnt += distExtraCnt[d];
+            }
+            if (bitCnt >= 16) {
+                buf[len] = bitBuf;
+                buf[len + 1] = bitBuf >>> 8;
+                len += 2;
+                bitBuf >>>= 16;
+                bitCnt -= 16;
+            }
         }
     }
+    if (bitCnt >= 8) {
+        bw.buf[len++] = bitBuf;
+        bitBuf >>>= 8;
+        bitCnt -= 8;
+    }
+    bw.len = len;
+    bw.bitBuf = bitBuf;
+    bw.bitCnt = bitCnt;
+    if (len > limit) throw new SizeLimitExceeded();
     bw.writeBits(lrev[256], llen[256]);
 }
 function emitBlock(bw, final, data, start, end, count, collectCosts = false) {
@@ -1585,68 +1748,152 @@ function deflateInto(bw, data, level, fastOptimal = false) {
         return;
     }
     const params = LEVELS[level < LEVELS.length ? level : LEVELS.length - 1];
-    epoch = epoch + 1 >>> 0;
-    if (0 === epoch) {
-        headEpoch.fill(0);
-        head3Epoch.fill(0);
-        head4Epoch.fill(0);
-        epoch = 1;
+    if (nextBase + n > 0x7fffffff - WINDOW) {
+        deflate_head.fill(0);
+        head3.fill(0);
+        head4.fill(0);
+        nextBase = WINDOW + 1;
     }
+    deflate_base = nextBase;
+    nextBase += n + WINDOW;
     wideMatches = level >= 7;
     if (level >= 10 && n >= 4) return void deflateOptimal(bw, data, view, level, fastOptimal);
     const chain = params.chain;
     const nice = params.nice;
     const lazy = params.lazy;
     let pos = 0;
-    let blockStart = 0;
-    let cached = -1;
+    parseCached = -1;
     while(pos < n){
+        const blockStart = pos;
         const nominalEnd = blockStart + BLOCK_SIZE < n ? blockStart + BLOCK_SIZE : n;
-        let count = 0;
-        while(pos < nominalEnd){
-            let m;
-            if (cached >= 0) {
-                m = cached;
-                cached = -1;
-            } else m = wideMatches ? findWideMatch(data, view, n, pos, chain, nice) : findMatch(data, view, n, pos, chain, nice, true);
-            let len = m >>> 16;
-            let dist = (0xffff & m) + 1;
-            let insertedNext = false;
-            if (lazy && len >= MIN_MATCH && len < nice && pos + 1 < n) {
-                const m2 = wideMatches ? findWideMatch(data, view, n, pos + 1, chain, nice) : findMatch(data, view, n, pos + 1, chain, nice, true);
-                insertedNext = true;
-                if (m2 >>> 16 > len) {
-                    tLen[count] = data[pos];
-                    tDist[count] = 0;
-                    count++;
-                    pos++;
-                    cached = m2;
-                    continue;
-                }
-            }
-            if (len >= MIN_MATCH) {
-                tLen[count] = len;
-                tDist[count] = dist;
-                count++;
-                const end = pos + len;
-                const insLimit = end < n - 3 ? end : n - 3;
-                for(let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++){
-                    const h = hashAt(view, p);
-                    deflate_prev[p & WINDOW_MASK] = headEpoch[h] === epoch ? deflate_head[h] : -1;
-                    headEpoch[h] = epoch;
-                    deflate_head[h] = p;
-                }
-                pos = end;
-            } else {
+        parseCount = 0;
+        pos = parseTokens(data, view, n, pos, nominalEnd, chain, nice, lazy);
+        emitBlock(bw, pos >= n, data, blockStart, pos, parseCount);
+    }
+}
+let parseCount = 0;
+let parseCached = -1;
+let undoLogging = false;
+let undoCount = 0;
+let undoLog = new Int32Array(0);
+function parseTokens(data, view, n, pos, stop, chain, nice, lazy) {
+    let count = parseCount;
+    let cached = parseCached;
+    while(pos < stop){
+        let m;
+        if (cached >= 0) {
+            m = cached;
+            cached = -1;
+        } else m = wideMatches ? findWideMatch(data, view, n, pos, chain, nice, 0) : findMatch(data, view, n, pos, chain, nice, 0);
+        const len = m >>> 16;
+        let insertedNext = false;
+        if (lazy && len >= MIN_MATCH && len < nice && pos + 1 < n) {
+            const m2 = wideMatches ? findWideMatch(data, view, n, pos + 1, chain, nice, len) : findMatch(data, view, n, pos + 1, chain, nice, len);
+            insertedNext = true;
+            if (m2 >>> 16 > len) {
                 tLen[count] = data[pos];
                 tDist[count] = 0;
                 count++;
                 pos++;
+                cached = m2;
+                continue;
             }
         }
-        emitBlock(bw, pos >= n, data, blockStart, pos, count);
-        blockStart = pos;
+        if (len >= MIN_MATCH) {
+            tLen[count] = len;
+            tDist[count] = (0xffff & m) + 1;
+            count++;
+            const end = pos + len;
+            const insLimit = end < n - 3 ? end : n - 3;
+            if (wideMatches) for(let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++){
+                const h = hashAt(view, p);
+                deflate_prev[p & WINDOW_MASK] = deflate_head[h];
+                deflate_head[h] = p + deflate_base;
+            }
+            else {
+                const b = deflate_base;
+                if (undoLogging) for(let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++){
+                    const h = Math.imul(view.getUint32(p, true), 0x9e3779b1) >>> 32 - HASH_BITS;
+                    undoLog[undoCount] = h;
+                    undoLog[undoCount + 1] = deflate_head[h];
+                    undoLog[undoCount + 2] = p & WINDOW_MASK;
+                    undoLog[undoCount + 3] = deflate_prev[p & WINDOW_MASK];
+                    undoCount += 4;
+                    deflate_prev[p & WINDOW_MASK] = deflate_head[h];
+                    deflate_head[h] = p + b;
+                }
+                else for(let p = pos + (insertedNext ? 2 : 1); p < insLimit; p++){
+                    const h = Math.imul(view.getUint32(p, true), 0x9e3779b1) >>> 32 - HASH_BITS;
+                    deflate_prev[p & WINDOW_MASK] = deflate_head[h];
+                    deflate_head[h] = p + b;
+                }
+            }
+            pos = end;
+        } else {
+            tLen[count] = data[pos];
+            tDist[count] = 0;
+            count++;
+            pos++;
+        }
     }
+    parseCount = count;
+    parseCached = cached;
+    return pos;
+}
+const TRIAL_REACH = MAX_MATCH + 6;
+let trialBase = -1;
+let trialLength = 0;
+let trialShared = 0;
+let trialLevel = 0;
+let trialPos = 0;
+let trialCount = 0;
+let trialCached = -1;
+function deflateRawSizeTrial(data, level, maxSize, shared, resume) {
+    const n = data.length;
+    const stop = shared - TRIAL_REACH;
+    if (level < 1 || level > 6 || n > BLOCK_SIZE || stop <= 0) {
+        trialBase = -1;
+        return deflateRawSize(data, level, maxSize);
+    }
+    const params = LEVELS[level];
+    const view = new DataView(data.buffer, data.byteOffset, n);
+    if (resume && trialBase === deflate_base && trialLength === n && trialShared === shared && trialLevel === level) for(let i = undoCount - 4; i >= 0; i -= 4){
+        deflate_head[undoLog[i]] = undoLog[i + 1];
+        deflate_prev[undoLog[i + 2]] = undoLog[i + 3];
+    }
+    else {
+        if (nextBase + n > 0x7fffffff - WINDOW) {
+            deflate_head.fill(0);
+            head3.fill(0);
+            head4.fill(0);
+            nextBase = WINDOW + 1;
+        }
+        deflate_base = nextBase;
+        nextBase += n + WINDOW;
+        wideMatches = false;
+        parseCount = 0;
+        parseCached = -1;
+        trialPos = parseTokens(data, view, n, 0, stop, params.chain, params.nice, params.lazy);
+        trialCount = parseCount;
+        trialCached = parseCached;
+        trialBase = deflate_base;
+        trialLength = n;
+        trialShared = shared;
+        trialLevel = level;
+        if (undoLog.length < 4 * n) undoLog = new Int32Array(4 * n);
+    }
+    undoCount = 0;
+    parseCount = trialCount;
+    parseCached = trialCached;
+    undoLogging = true;
+    try {
+        parseTokens(data, view, n, trialPos, n, params.chain, params.nice, params.lazy);
+    } finally{
+        undoLogging = false;
+    }
+    const counter = new SizeCounter(maxSize);
+    emitBlock(counter, true, data, 0, n, parseCount);
+    return counter.finish();
 }
 function deflateRawSize(data, level, maxSize = 1 / 0, fastOptimal = false) {
     const counter = new SizeCounter(maxSize);
@@ -1727,6 +1974,14 @@ function deflate_deflateRawSize(data, compression, maxSize, fastOptimal = false)
         throw err;
     }
 }
+function deflate_deflateRawSizeTrial(data, compression, maxSize, shared, resume) {
+    try {
+        return deflateRawSizeTrial(data, mapLevel(compression), maxSize ?? 1 / 0, shared, resume);
+    } catch (err) {
+        if (err instanceof SizeLimitExceeded) return null;
+        throw err;
+    }
+}
 function inflate(data, outSize) {
     try {
         return inflateZlib(data, outSize);
@@ -1762,20 +2017,35 @@ function writeBeU32(value, out, offset = 0) {
     out[offset + 2] = value >>> 8 & 0xff;
     out[offset + 3] = 0xff & value;
 }
-const CRC_TABLE = (()=>{
-    const table = new Uint32Array(256);
+const CRC_TABLES = /* @__PURE__ */ (()=>{
+    const tables = new Int32Array(1024);
     for(let n = 0; n < 256; n++){
         let c = n;
         for(let k = 0; k < 8; k++)c = 1 & c ? 0xedb88320 ^ c >>> 1 : c >>> 1;
-        table[n] = c >>> 0;
+        tables[n] = c;
     }
-    return table;
+    for(let n = 0; n < 256; n++){
+        let c = tables[n];
+        for(let t = 1; t < 4; t++){
+            c = tables[0xff & c] ^ c >>> 8;
+            tables[256 * t + n] = c;
+        }
+    }
+    return tables;
 })();
+function crc32Update(crc, bytes) {
+    const t = CRC_TABLES;
+    const n = bytes.length;
+    let i = 0;
+    for(const end = n - 3; i < end; i += 4){
+        crc ^= bytes[i] | bytes[i + 1] << 8 | bytes[i + 2] << 16 | bytes[i + 3] << 24;
+        crc = t[768 + (0xff & crc)] ^ t[512 + (crc >>> 8 & 0xff)] ^ t[256 + (crc >>> 16 & 0xff)] ^ t[crc >>> 24];
+    }
+    for(; i < n; i++)crc = t[(crc ^ bytes[i]) & 0xff] ^ crc >>> 8;
+    return crc;
+}
 function crc32(bytes) {
-    let crc = 0xffffffff;
-    const table = CRC_TABLE;
-    for(let i = 0; i < bytes.length; i++)crc = table[(crc ^ bytes[i]) & 0xff] ^ crc >>> 8;
-    return (0xffffffff ^ crc) >>> 0;
+    return (-1 ^ crc32Update(-1, bytes)) >>> 0;
 }
 const DISPLAY_CHUNKS = [
     'cICP',
@@ -2434,7 +2704,7 @@ class MinSumEvaluator {
     }
 }
 class EntropyEvaluator {
-    hist = new Uint32Array(256);
+    hist = new Uint32Array(1024);
     bestSize = -2147483648;
     reset() {
         this.bestSize = -2147483648;
@@ -2445,14 +2715,14 @@ class EntropyEvaluator {
         let i = offset;
         for(; i + 4 <= end; i += 4){
             hist[buf[i]]++;
-            hist[buf[i + 1]]++;
-            hist[buf[i + 2]]++;
-            hist[buf[i + 3]]++;
+            hist[256 + buf[i + 1]]++;
+            hist[512 + buf[i + 2]]++;
+            hist[768 + buf[i + 3]]++;
         }
         for(; i < end; i++)hist[buf[i]]++;
         let size = 0;
         for(let k = 0; k < 256; k++){
-            const x = hist[k];
+            const x = hist[k] + hist[256 + k] + hist[512 + k] + hist[768 + k];
             if (0 !== x) size += ilog2i(x);
         }
         if (size > this.bestSize) {
@@ -2463,23 +2733,32 @@ class EntropyEvaluator {
     }
 }
 class BigramsEvaluator {
-    seen = new Uint8Array(0x10000);
-    touched = [];
+    seen = new Uint16Array(0x10000);
+    stamp = 0;
     bestSize = Number.MAX_SAFE_INTEGER;
     reset() {
         this.bestSize = Number.MAX_SAFE_INTEGER;
     }
     evaluate(buf, offset, end) {
-        for(let i = 0; i < this.touched.length; i++)this.seen[this.touched[i]] = 0;
-        this.touched.length = 0;
+        const seen = this.seen;
+        if (0xffff === this.stamp) {
+            seen.fill(0);
+            this.stamp = 0;
+        }
+        const stamp = ++this.stamp;
+        const bestSize = this.bestSize;
         let count = 0;
-        for(let i = offset; i + 1 < end; i++){
-            const bigram = buf[i] << 8 | buf[i + 1];
-            if (0 === this.seen[bigram]) {
-                count++;
-                if (count >= this.bestSize) return false;
-                this.seen[bigram] = 1;
-                this.touched.push(bigram);
+        if (offset + 1 < end) {
+            let high = buf[offset] << 8;
+            for(let i = offset + 1; i < end; i++){
+                const low = buf[i];
+                const bigram = high | low;
+                high = low << 8;
+                if (seen[bigram] !== stamp) {
+                    count++;
+                    if (count >= bestSize) return false;
+                    seen[bigram] = stamp;
+                }
             }
         }
         this.bestSize = count;
@@ -2488,24 +2767,34 @@ class BigramsEvaluator {
 }
 class BigEntEvaluator {
     seen = new Uint32Array(0x10000);
-    touched = [];
+    touched = new Uint16Array(0);
     bestSize = -2147483648;
-    reset() {
+    reset(lineLen) {
         this.bestSize = -2147483648;
+        if (this.touched.length < lineLen) this.touched = new Uint16Array(lineLen);
     }
     evaluate(buf, offset, end) {
-        for(let i = offset; i + 1 < end; i++){
-            const bigram = buf[i] << 8 | buf[i + 1];
-            if (0 === this.seen[bigram]) this.touched.push(bigram);
-            this.seen[bigram]++;
+        const seen = this.seen;
+        if (this.touched.length < end - offset) this.touched = new Uint16Array(end - offset);
+        const touched = this.touched;
+        let distinct = 0;
+        if (offset + 1 < end) {
+            let high = buf[offset] << 8;
+            for(let i = offset + 1; i < end; i++){
+                const low = buf[i];
+                const bigram = high | low;
+                high = low << 8;
+                const n = seen[bigram];
+                if (0 === n) touched[distinct++] = bigram;
+                seen[bigram] = n + 1;
+            }
         }
         let size = 0;
-        for(let i = 0; i < this.touched.length; i++){
-            const idx = this.touched[i];
-            size += ilog2i(this.seen[idx]);
-            this.seen[idx] = 0;
+        for(let i = 0; i < distinct; i++){
+            const idx = touched[i];
+            size += ilog2i(seen[idx]);
+            seen[idx] = 0;
         }
-        this.touched.length = 0;
         if (size > this.bestSize) {
             this.bestSize = size;
             return true;
@@ -2516,6 +2805,7 @@ class BigEntEvaluator {
 class BruteEvaluator {
     limit = 0;
     bufferSize = Number.MAX_SAFE_INTEGER;
+    first = true;
     numLines;
     level;
     constructor(numLines, level){
@@ -2525,10 +2815,12 @@ class BruteEvaluator {
     reset(lineLen) {
         this.limit = lineLen * this.numLines;
         this.bufferSize = Number.MAX_SAFE_INTEGER;
+        this.first = true;
     }
-    evaluate(buf, _offset, end) {
+    evaluate(buf, offset, end) {
         const start = Math.max(0, end - this.limit);
-        const size = deflate_deflateRawSize(buf.subarray(start, end), this.level, this.bufferSize);
+        const size = deflate_deflateRawSizeTrial(buf.subarray(start, end), this.level, this.bufferSize, Math.max(0, offset - start), !this.first);
+        this.first = false;
         if (null === size) return false;
         this.bufferSize = size - 1;
         return true;
@@ -3166,11 +3458,7 @@ function writePngBlock(name, chunk, output) {
     header[7] = name.charCodeAt(3);
     output.extend(header);
     output.extend(chunk);
-    output.reserve(4);
-    const crcInput = new Uint8Array(4 + length);
-    crcInput.set(header.subarray(4), 0);
-    crcInput.set(chunk, 4);
-    const crc = crc32(crcInput);
+    const crc = (-1 ^ crc32Update(crc32Update(-1, header.subarray(4)), chunk)) >>> 0;
     const crcBytes = new Uint8Array(4);
     writeBeU32(crc, crcBytes, 0);
     output.extend(crcBytes);
@@ -3422,6 +3710,19 @@ function compareCandidates(a, b) {
     if (0 !== fc) return fc;
     return ka[3] - kb[3];
 }
+const SAMPLE_STRIP = 16384;
+function sampledSize(data) {
+    const n = data.length;
+    const strips = Math.min(16, Math.max(4, Math.ceil(n / (32 * SAMPLE_STRIP))));
+    if (n <= strips * SAMPLE_STRIP) return deflate_deflateRawSize(data, 1) ?? n;
+    const step = Math.floor((n - SAMPLE_STRIP) / (strips - 1));
+    let total = 0;
+    for(let i = 0; i < strips; i++){
+        const start = i * step;
+        total += deflate_deflateRawSize(data.subarray(start, start + SAMPLE_STRIP), 1) ?? SAMPLE_STRIP;
+    }
+    return total;
+}
 class Evaluator {
     nth = 0;
     bestCandidateSize;
@@ -3432,13 +3733,15 @@ class Evaluator {
     optimizeAlpha;
     finalRound;
     trace;
-    constructor(deadline, filters, deflater, optimizeAlpha, finalRound, trace = ()=>{}){
+    orderTrials;
+    constructor(deadline, filters, deflater, optimizeAlpha, finalRound, trace = ()=>{}, orderTrials = false){
         this.deadline = deadline;
         this.filters = filters;
         this.deflater = deflater;
         this.optimizeAlpha = optimizeAlpha;
         this.finalRound = finalRound;
         this.trace = trace;
+        this.orderTrials = orderTrials;
         this.bestCandidateSize = new AtomicMin(null);
     }
     setBestSize(size) {
@@ -3450,40 +3753,67 @@ class Evaluator {
     tryImageWithDescription(image, description) {
         const nth = this.nth++;
         const keyChunksSize = image.keyChunksSize();
+        if (this.orderTrials && this.filters.length > 1) {
+            for (const trial of this.planTrials(image)){
+                if (this.deadline.passed()) break;
+                const filtered = trial.filtered ?? image.filterImage(trial.filterUsed, this.optimizeAlpha)[0];
+                this.tryFiltered(image, description, nth, keyChunksSize, trial.filter, filtered, trial.filterUsed);
+            }
+            return;
+        }
         for (const filter of this.filters){
             if (this.deadline.passed()) return;
             const [filtered, filterUsed] = image.filterImage(filter, this.optimizeAlpha);
-            let idatData = null;
-            let idatSize;
-            try {
-                const bestSize = this.bestCandidateSize.get();
-                const limit = null === bestSize ? void 0 : bestSize - keyChunksSize;
-                if (void 0 !== limit && limit < 0) continue;
-                if (this.finalRound) {
-                    idatData = deflaterDeflate(this.deflater, filtered, limit);
-                    idatSize = idatData.length;
-                } else idatSize = deflaterDeflateSize(this.deflater, filtered, limit);
-            } catch (err) {
-                if (err instanceof PngError && 'DeflatedDataTooLong' === err.kind) this.trace(`Eval: ${image.ihdr.bitDepth}-bit ${description} >${err.size} bytes`);
-                continue;
-            }
-            const estimatedOutputSize = idatSize + keyChunksSize;
-            this.trace(`Eval: ${image.ihdr.bitDepth}-bit ${description} ${estimatedOutputSize} bytes`);
-            const bestSize = this.bestCandidateSize.get();
-            if (null !== bestSize && estimatedOutputSize > bestSize) continue;
-            const candidate = {
-                image,
-                idatData,
-                estimatedOutputSize,
+            this.tryFiltered(image, description, nth, keyChunksSize, filter, filtered, filterUsed);
+        }
+    }
+    planTrials(image) {
+        const mutates = this.optimizeAlpha && hasAlpha(image.ihdr.colorType);
+        const trials = [];
+        for (const filter of this.filters){
+            if (this.deadline.passed()) break;
+            const [filtered, filterUsed] = image.filterImage(filter, this.optimizeAlpha);
+            const replayable = !mutates || 'basic' === filter.kind || 'predefined' === filter.kind;
+            trials.push({
                 filter,
                 filterUsed,
-                nth,
-                filteredData: this.finalRound ? void 0 : filtered,
-                filteredOptimizeAlpha: this.optimizeAlpha
-            };
-            this.bestCandidateSize.setMin(estimatedOutputSize);
-            if (null === this.best || compareCandidates(this.best, candidate) >= 0) this.best = candidate;
+                filtered: replayable ? null : filtered,
+                estimate: sampledSize(filtered)
+            });
         }
+        return trials.sort((a, b)=>a.estimate - b.estimate);
+    }
+    tryFiltered(image, description, nth, keyChunksSize, filter, filtered, filterUsed) {
+        let idatData = null;
+        let idatSize;
+        try {
+            const bestSize = this.bestCandidateSize.get();
+            const limit = null === bestSize ? void 0 : bestSize - keyChunksSize;
+            if (void 0 !== limit && limit < 0) return;
+            if (this.finalRound) {
+                idatData = deflaterDeflate(this.deflater, filtered, limit);
+                idatSize = idatData.length;
+            } else idatSize = deflaterDeflateSize(this.deflater, filtered, limit);
+        } catch (err) {
+            if (err instanceof PngError && 'DeflatedDataTooLong' === err.kind) this.trace(`Eval: ${image.ihdr.bitDepth}-bit ${description} >${err.size} bytes`);
+            return;
+        }
+        const estimatedOutputSize = idatSize + keyChunksSize;
+        this.trace(`Eval: ${image.ihdr.bitDepth}-bit ${description} ${estimatedOutputSize} bytes`);
+        const bestSize = this.bestCandidateSize.get();
+        if (null !== bestSize && estimatedOutputSize > bestSize) return;
+        const candidate = {
+            image,
+            idatData,
+            estimatedOutputSize,
+            filter,
+            filterUsed,
+            nth,
+            filteredData: this.finalRound ? void 0 : filtered,
+            filteredOptimizeAlpha: this.optimizeAlpha
+        };
+        this.bestCandidateSize.setMin(estimatedOutputSize);
+        if (null === this.best || compareCandidates(this.best, candidate) >= 0) this.best = candidate;
     }
     getBestCandidate() {
         return this.best;
@@ -3530,18 +3860,16 @@ function cleanedAlphaChannel(png) {
     const byteDepth = png.bytesPerChannel();
     const bpp = png.channelsPerPixel() * byteDepth;
     const coloredBytes = bpp - byteDepth;
-    const data = png.data;
-    const reduced = new ByteBuffer(data.length);
-    for(let i = 0; i < data.length; i += bpp){
+    const reduced = png.data.slice();
+    for(let i = 0, n = reduced.length - bpp; i <= n; i += bpp){
         let transparent = true;
-        for(let j = i + coloredBytes; j < i + bpp; j++)if (0 !== data[j]) {
+        for(let j = i + coloredBytes; j < i + bpp; j++)if (0 !== reduced[j]) {
             transparent = false;
             break;
         }
-        if (transparent) reduced.extendZeros(bpp);
-        else reduced.extend(data.subarray(i, i + bpp));
+        if (transparent) reduced.fill(0, i, i + coloredBytes);
     }
-    return new PngImage(cloneIhdr(png.ihdr), reduced.toUint8Array());
+    return new PngImage(cloneIhdr(png.ihdr), reduced);
 }
 function reducedAlphaChannel(png, optimizeAlpha) {
     const ct = png.ihdr.colorType;
@@ -3557,7 +3885,7 @@ function reducedAlphaChannelConst(png, optimizeAlpha, bpp, coloredBytes) {
     const nPixels = Math.floor(data.length / bpp);
     let hasTransparency = false;
     const usedColors = new Uint8Array(256);
-    for(let p = 0; p < nPixels; p++){
+    if (optimizeAlpha || bpp - coloredBytes !== 1) for(let p = 0; p < nPixels; p++){
         const base = p * bpp;
         let allAlphaZero = true;
         let anyAlphaNot255 = false;
@@ -3577,6 +3905,7 @@ function reducedAlphaChannelConst(png, optimizeAlpha, bpp, coloredBytes) {
             if (allSame) usedColors[data[base]] = 1;
         }
     }
+    else for(let i = coloredBytes, n = nPixels * bpp; i < n; i += bpp)if (255 !== data[i]) return null;
     let transparencyPixel = null;
     if (hasTransparency) {
         if ('grayscaleAlpha' === png.ihdr.colorType.kind) {
@@ -3600,16 +3929,23 @@ function reducedAlphaChannelConst(png, optimizeAlpha, bpp, coloredBytes) {
             transparencyPixel = found;
         }
     }
-    const rawData = new ByteBuffer(png.data.length);
-    for(let p = 0; p < nPixels; p++){
-        const base = p * bpp;
+    const rawData = new Uint8Array(nPixels * coloredBytes);
+    let o = 0;
+    if (null === transparencyPixel) if (4 === bpp) for(let i = 0, n = 4 * nPixels; i < n; i += 4){
+        rawData[o] = data[i];
+        rawData[o + 1] = data[i + 1];
+        rawData[o + 2] = data[i + 2];
+        o += 3;
+    }
+    else for(let base = 0, n = nPixels * bpp; base < n; base += bpp)for(let j = 0; j < coloredBytes; j++)rawData[o++] = data[base + j];
+    else for(let base = 0, n = nPixels * bpp; base < n; base += bpp){
         let allAlphaZero = true;
         for(let j = coloredBytes; j < bpp; j++)if (0 !== data[base + j]) {
             allAlphaZero = false;
             break;
         }
-        if (null !== transparencyPixel && allAlphaZero) rawData.extendFill(transparencyPixel, coloredBytes);
-        else rawData.extend(data.subarray(base, base + coloredBytes));
+        if (allAlphaZero) for(let j = 0; j < coloredBytes; j++)rawData[o++] = transparencyPixel;
+        else for(let j = 0; j < coloredBytes; j++)rawData[o++] = data[base + j];
     }
     const transparent = null === transparencyPixel ? null : png.ihdr.bitDepth === BitDepth.Sixteen ? transparencyPixel << 8 | transparencyPixel : transparencyPixel;
     let colorType;
@@ -3627,7 +3963,7 @@ function reducedAlphaChannelConst(png, optimizeAlpha, bpp, coloredBytes) {
     return new PngImage({
         ...cloneIhdr(png.ihdr),
         colorType
-    }, rawData.toUint8Array());
+    }, rawData);
 }
 function rotl8(value, bits) {
     return (value << bits | value >>> 8 - bits) & 0xff;
@@ -4735,7 +5071,7 @@ function optimizeRaw(image, opts, deadline, maxSize) {
     }
     if (null !== result.idatData && (void 0 === maxSize || result.estimatedOutputSize < maxSize)) {
         logDebug('Found better result:');
-        logDebug(`    ${deflaterLabel(deflater)}, f = ${result.filter}`);
+        logDebug(`    ${deflaterLabel(deflater)}, f = ${filterStrategyToString(result.filter)}`);
         return result;
     }
     return null;
@@ -4760,7 +5096,7 @@ function performTrials(image, opts, deadline, maxSize, evalResultIn, evalFilters
         const result = evalResult;
         if (null === result) return null;
         if (null === result.idatData) {
-            logDebug(`Trying filter ${result.filter} with ${deflaterLabel(opts.deflater)}`);
+            logDebug(`Trying filter ${filterStrategyToString(result.filter)} with ${deflaterLabel(opts.deflater)}`);
             const canReuse = void 0 !== result.filteredData && (result.filteredOptimizeAlpha === opts.optimizeAlpha || !hasAlpha(result.image.ihdr.colorType));
             const data = canReuse ? result.filteredData : result.image.filterImage(result.filterUsed, opts.optimizeAlpha)[0];
             result.filteredData = void 0;
@@ -4775,7 +5111,7 @@ function performTrials(image, opts, deadline, maxSize, evalResultIn, evalFilters
         return result;
     }
     logDebug(`Trying ${filters.length} filters with ${deflaterLabel(opts.deflater)}`);
-    const eval_ = new Evaluator(deadline, filters, opts.deflater, opts.optimizeAlpha, true, (msg)=>logTrace(msg));
+    const eval_ = new Evaluator(deadline, filters, opts.deflater, opts.optimizeAlpha, true, (msg)=>logTrace(msg), true);
     if (void 0 !== maxSize) eval_.setBestSize(maxSize);
     eval_.tryImage(image);
     return eval_.getBestCandidate();

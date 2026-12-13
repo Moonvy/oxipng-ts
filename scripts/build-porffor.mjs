@@ -73,6 +73,14 @@ try {
   if (!statSync(pending).isFile()) throw new Error('Porffor did not produce a native executable.');
   chmodSync(pending, 0o755);
   renameSync(pending, output);
+  writeFileSync(`${output}.build.json`, JSON.stringify({
+    compiler: 'porffor',
+    version: version.stdout.trim(),
+    mode: 'native (AOT JS/TS -> C -> cc)',
+    platform: process.platform,
+    arch: process.arch,
+    bytes: statSync(output).size,
+  }, null, 2) + '\n');
   console.log(`build:porffor: created dist/bin/oxipng-ts-porffor (${process.platform}-${process.arch})`);
 } catch (error) {
   console.error(`build:porffor: ${error.message}`);

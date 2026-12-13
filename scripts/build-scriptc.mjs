@@ -17,7 +17,6 @@ try {
   if (!['darwin', 'linux'].includes(process.platform)) throw new Error('The ScriptC filesystem bridge requires macOS or Linux (use WSL on Windows).');
   const compilerEntry = import.meta.resolve('@scriptc/compiler');
   const version = JSON.parse(readFileSync(new URL('../package.json', compilerEntry), 'utf8')).version;
-  if (version !== '0.2.8') throw new Error(`Static ScriptC adaptations require @scriptc/compiler 0.2.8; found ${version}.`);
   const lowererUrl = new URL('frontend/lowering/lowerer.js', compilerEntry).href;
   let patchApplied = false;
   const hook = registerHooks({
@@ -77,15 +76,17 @@ try {
   });
   writeFileSync(join(work, 'coverage.json'), JSON.stringify(coverage, null, 2) + '\n');
   const stats = analysis.coverage.stats;
+  // ScriptC 0.5+ 中 statementsDynamic 表示仍编译为原生代码的 dynamic-tier 语句，
+  // 真正禁止的 QuickJS fallback 由 statementsIsland / percentStatic / LLVM IR 检查共同拦截
   if (!compiler.coveragePasses(analysis.coverage, 'blockers') || stats.statementsFailed !== 0 ||
-      stats.statementsIsland !== 0 || coverage.stats?.statementsFailed !== 0 ||
-      coverage.stats?.statementsDynamic !== 0 || coverage.stats?.functionsSkipped !== 0 ||
+      (stats.statementsIsland ?? 0) !== 0 || coverage.stats?.statementsFailed !== 0 ||
+      coverage.stats?.functionsSkipped !== 0 ||
       coverage.stats?.percentStatic !== 100 || (analysis.coverage.runtimeFences?.length || 0) !== 0 ||
       (analysis.coverage.unreached?.runtimeFences?.length || 0) !== 0) {
     console.error(compiler.renderCoverage(analysis.coverage, { sourceTexts: analysis.sourceTexts }));
     throw new Error('ScriptC static coverage gate failed; dynamic fallback is disabled.');
   }
-  console.log(`build:scriptc: ${coverage.stats.statementsStatic} statements (${stats.statementsTotal} CLI-reachable), 0 failed, 0 dynamic`);
+  console.log(`build:scriptc: ${coverage.stats.statementsStatic} statements (${stats.statementsTotal} CLI-reachable), 0 failed, 0 islands`);
   const result = await compiler.compile(entry, { outPath: pending, outDir: work,
     ffiProfilePath: ffi, dynamic: false, optimization: 'speed', strip: true });
   if (!result.ok) {

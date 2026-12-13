@@ -5,11 +5,97 @@ uses the four unchanged PNGs in `benchmark/sample`; the second adds nine files.
 The original baseline is revision
 `65775627960607f97d3251d6926ec8c10244c2da`.
 
-## Latest phase: preserving match alternatives
+## Latest phase: speed without output changes
+
+Measured on 2026-11-10, Apple M3 Pro, macOS arm64, Node v26.12.1, on the
+eight PNGs in `benchmark/sample`. The baseline for this phase is revision
+`7b4ce598c12ff1334075d2f9d21ab3f56bbc0772`, immediately before these changes.
+
+Every preset produces byte-for-byte the same files as the baseline, so output
+sizes and the comparison with Rust are unchanged. The o0 row uses five
+measured runs, the others three, each with one warmup per file, alternating
+baseline/current API calls. Times exclude CLI startup and are sums of per-file
+medians. Every output passes the independent losslessness and determinism
+checks outside the timed region.
+
+| Preset | Output (before = after) | Before time | After time | Time reduction | Per-file range |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `-o 0` | 5,338,961 B | 1,797 ms | 1,349 ms | 24.9% | 9.6% to 48.2% |
+| `-o 1` | 4,879,165 B | 7,338 ms | 6,375 ms | 13.1% | 6.8% to 33.4% |
+| `-o 2` | 4,954,985 B | 7,165 ms | 5,980 ms | 16.5% | 9.3% to 32.3% |
+| `-o 3` | 4,821,065 B | 15,022 ms | 12,270 ms | 18.3% | 12.1% to 27.4% |
+| `-o 4` | 4,773,420 B | 20,731 ms | 16,515 ms | 20.3% | 14.2% to 29.0% |
+| `-o 5` | 4,773,250 B | 72,100 ms | 57,036 ms | 20.9% | 13.4% to 26.5% |
+| `-o 6` | 4,764,869 B | 122,257 ms | 96,183 ms | 21.3% | 12.3% to 25.5% |
+
+No file is slower at any preset. `Web.png` gains most at every preset because
+its opaque RGBA input went through the slow alpha-reduction path. On the
+17-file extended corpus (`--corpus extended`: the samples plus generated,
+indexed, transparent, 16-bit, interlaced, small and APNG files), all outputs
+are also byte-identical to the baseline at `-o 2` and `-o 4`.
+
+The comparison with Rust oxipng WASM was not rerun. Scaling the TS/WASM time
+ratios in [WASM-REPORT.md](WASM-REPORT.md) by the reductions above gives
+roughly 2.2×, 2.0×, 0.86×, 0.66×, 0.57×, 0.93× and 1.25× for `-o 0` to `-o 6`
+(previously 2.88×, 2.29×, 1.03×, 0.81×, 0.72×, 1.18× and 1.59×). These are
+estimates from two different runs, not measurements.
+
+The changes, each a separate commit with its own alternating measurement:
+
+- Alpha reduction scans only the alpha bytes, stops at the first non-opaque
+  pixel, and writes into an exactly sized buffer instead of creating a view
+  per pixel (`-o 0` 9.3% faster).
+- Input decoding uses prefix tables for literal/length, distance and
+  code-length codes, with the canonical bit walk kept for long, missing and
+  truncated codes so malformed streams raise the same errors (`-o 0` 5.6%).
+- Hash heads and chain links store `position + base`, with a base per stream
+  beyond all earlier positions. This removes the three epoch tables and merges
+  the window and validity checks. The lazy lookahead search is primed with the
+  current match length, since only a longer match changes the parse
+  (`-o 0` 3.5%, `-o 2` 3.0%).
+- Tokens are written with a local bit buffer and one capacity/limit check per
+  1,024 tokens; Adler-32 handles four bytes per step, CRC-32 uses
+  slicing-by-4 and no longer copies each chunk (`-o 0` 11.5%).
+- Skipped match interiors reuse common-prefix lengths: if `pos - 1` matched
+  `cand - 1` for n bytes, `pos` matches `cand` for at least n - 1. A memo per
+  candidate ring slot supplies that starting point during tree insertion
+  (`-o 2` 5.3%, `-o 4` 7.6%). It adds about 256 KiB of reusable scratch.
+- The Brute filter's five trials per row share the parse of the preceding
+  rows: the prefix is tokenized once, and the hash chains are rolled back from
+  a journal before each further trial (`-o 3` 1.9%, `-o 4` 4.8%; Brute(8,1)
+  filtering alone 39% faster).
+- Huffman code lengths come from sorted leaves merged with a queue of internal
+  nodes rather than a binary heap, with the same tie-breaking and therefore
+  the same lengths (`-o 3` 2.1%, `-o 4` 2.5%).
+- The Entropy, Bigrams and BigEnt row scorers use interleaved histograms, a
+  per-trial stamp instead of a touched list, and typed scratch
+  (`-o 2` 3.4%, `-o 3` 2.3%).
+- With fast evaluation off (`-o 5`, `-o 6`), trials run in order of a sampled
+  level-1 size estimate, so the size bound stops weaker filters sooner. Sizes
+  stay exact and ties are still broken by filter, so the selection is
+  unchanged; only the order of `-vv` trial lines differs (`-o 5` 4.5%,
+  `-o 6` 3.3%).
+
+Tried and not merged, because they were slower or below 2%: chunked and
+score-then-filter MinSum, branchless tree descent (15–18% slower), loading
+both tree children before the comparison, a packed-minimum inner loop in the
+path search (about 1%), prefix-length reuse in the caching search, and trial
+ordering for `-o 0`. A 16-bit hash was also left out: it makes `-o 0` about
+4.6% faster and the totals slightly smaller, but changes output bytes and
+enlarges a few files by up to 15 B.
+
+Validation: old and new encoders were compared byte for byte on over 11,000
+generated streams across levels 0–12, with and without size limits; the
+decoder on 26,000 valid, truncated, corrupted and random streams, including
+error kinds; Huffman lengths on 60,000 frequency tables. TypeScript type
+checking and all 514 Node tests pass. Porffor, ScriptC, Perry and Rust WASM
+were not built or run in this phase.
+
+## Third phase: preserving match alternatives
 
 The baseline for this phase is revision
 `d32ce7dde7bd95c1f7adbd7a0fbffd386dea28b0`, immediately before this change.
-The sections below this phase retain the historical first/second-phase results;
+Its times predate the latest phase above. The sections below this phase retain the historical first/second-phase results;
 their references to "current" refer to that earlier implementation.
 
 Both presets use three measured runs and one warmup per file, alternating

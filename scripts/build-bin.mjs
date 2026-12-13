@@ -1,10 +1,12 @@
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const available = ['porffor', 'scriptc', 'perry'];
+const available = ['porffor', 'scriptc', 'perry', 'tsn'];
 const requested = [...new Set(process.argv.slice(2))];
 const explicit = requested.length > 0;
 const unknown = requested.filter(target => !available.includes(target));
@@ -23,6 +25,13 @@ function unavailable(target) {
     catch { return 'ScriptC is not installed; run npm ci'; }
     return null;
   }
+  if (target === 'tsn') {
+    const localBin = join(homedir(), '.local', 'bin', 'tsn');
+    const compiler = process.env.TSN_BIN || (existsSync(localBin) ? localBin : 'tsn');
+    const result = spawnSync(compiler, ['--version'], { encoding: 'utf8', timeout: 10_000 });
+    if (result.status === 0) return null;
+    return `${compiler} is unavailable (${result.error?.message || result.stderr.trim() || `exit ${result.status}, signal ${result.signal}`}); install tsn or set TSN_BIN`;
+  }
   const compiler = target === 'porffor' ? process.env.PORFFOR_BIN || 'porf' : process.env.PERRY_BIN || 'perry';
   const result = spawnSync(compiler, ['--version'], { encoding: 'utf8', timeout: 10_000 });
   if (result.status === 0) return null;
@@ -36,7 +45,7 @@ const targets = [];
 for (const target of explicit ? requested : available) {
   const reason = unavailable(target);
   if (!reason) { targets.push(target); continue; }
-  const configured = target === 'porffor' ? process.env.PORFFOR_BIN : target === 'perry' ? process.env.PERRY_BIN : null;
+  const configured = target === 'porffor' ? process.env.PORFFOR_BIN : target === 'perry' ? process.env.PERRY_BIN : target === 'tsn' ? process.env.TSN_BIN : null;
   if (explicit || configured) {
     console.error(`build:bin: ${target}: ${reason}`);
     process.exit(1);

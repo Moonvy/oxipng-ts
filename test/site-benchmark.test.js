@@ -31,6 +31,7 @@ describe('website benchmark data', () => {
       [report.totals.tsBytes, report.totals.tsCliMs],
       [report.totals.porfforBytes, report.totals.porfforMs],
       [report.totals.scriptcBytes, report.totals.scriptcMs],
+      ...(report.tsn ? [[report.totals.tsnBytes, report.totals.tsnMs]] : []),
     ];
     data.all.engines.forEach((engine, index) => {
       expect(engine.bytes).toBe(expected[index][0]);
