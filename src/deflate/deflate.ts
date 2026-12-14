@@ -305,152 +305,197 @@ function findWideMatch(data: Uint8Array, view: DataView, end: number, pos: numbe
   return bestDist === 0 ? 0 : (bestLen << 16) | (bestDist - 1);
 }
 
-/** Cache progressively longer matches, preserving the nearer distances. */
-function cacheMatches(
-  data: Uint8Array, view: DataView, pos: number, end: number,
-  depth: number, nice: number,
+/**
+ * Populate `matchStarts` and `matchCache` for the block `[start, end)` using
+ * a binary suffix tree, returning the effective block end (which may be
+ * truncated if `matchCache` fills).
+ */
+function collectBlockMatches(
+  data: Uint8Array, view: DataView, dataLen: number, start: number, end: number,
+  depthLimit: number, nice: number, skipLength: number, insertionDepth: number,
+  baseOffset: number,
 ): number {
-  const remaining = end - pos;
-  if (remaining < 3) return 0;
-  const first = remaining >= 4 ? view.getUint32(pos, true) :
-    data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16);
-  const h3 = Math.imul(first & 0xffffff, 0x9e3779b1) >>> (32 - HASH_BITS);
-  const b = base;
-  const short = head3[h3] - b;
-  let best = 2;
-  if (pos - short <= WINDOW && data[short] === data[pos] &&
-      data[short + 1] === data[pos + 1] && data[short + 2] === data[pos + 2]) {
-    best = 3;
-    matchCache[cacheCount++] = (3 << 16) | (pos - short - 1);
-  }
-  head3[h3] = pos + b;
-  if (remaining < 4) return best;
-  const hash = Math.imul(first, 0x9e3779b1) >>> (32 - HASH_BITS);
-  let cand = head[hash] - b;
-  head[hash] = pos + b;
-  let left = (pos & WINDOW_MASK) * 2;
-  let right = left + 1;
-  let leftLength = 0;
-  let rightLength = 0;
-  // Order the tree using input bytes beyond the block boundary as well.
-  // Only the recorded lengths are clipped to this block.
-  const max = Math.min(MAX_MATCH, data.length - pos);
-  while (pos - cand <= WINDOW && depth-- > 0) {
-    let len = Math.min(leftLength, rightLength);
-    while (len + 4 <= max) {
-      const diff = (len === 0 ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
-      if (diff !== 0) {
-        len += (31 - Math.clz32(diff & -diff)) >>> 3;
-        break;
+  cacheCount = 0;
+  const matchCacheLimit = matchCache.length - MAX_MATCH;
+  for (let pos = start; pos < end;) {
+    // Reserve the worst-case 256 length records before inserting a position.
+    if (cacheCount >= matchCacheLimit) {
+      end = pos;
+      break;
+    }
+    const startIdx = cacheCount;
+    matchStarts[pos - start] = startIdx;
+
+    const remaining = end - pos;
+    let best = 0;
+    if (remaining >= 3) {
+      const first = remaining >= 4 ? view.getUint32(pos, true) :
+        data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16);
+      const h3 = Math.imul(first & 0xffffff, 0x9e3779b1) >>> (32 - HASH_BITS);
+      const short = head3[h3] - baseOffset;
+      best = 2;
+      if (pos - short <= WINDOW && data[short] === data[pos] &&
+          data[short + 1] === data[pos + 1] && data[short + 2] === data[pos + 2]) {
+        best = 3;
+        matchCache[cacheCount++] = (3 << 16) | (pos - short - 1);
       }
-      len += 4;
+      head3[h3] = pos + baseOffset;
+      if (remaining >= 4) {
+        const hash = Math.imul(first, 0x9e3779b1) >>> (32 - HASH_BITS);
+        let cand = head[hash] - baseOffset;
+        head[hash] = pos + baseOffset;
+        let left = (pos & WINDOW_MASK) * 2;
+        let right = left + 1;
+        let leftLength = 0;
+        let rightLength = 0;
+        // Order the tree using input bytes beyond the block boundary as well.
+        // Only the recorded lengths are clipped to this block.
+        const max = Math.min(MAX_MATCH, dataLen - pos);
+        let depth = depthLimit;
+        let closed = false;
+        while (pos - cand <= WINDOW && depth-- > 0) {
+          let len = Math.min(leftLength, rightLength);
+          while (len + 4 <= max) {
+            const diff = (len === 0 ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
+            if (diff !== 0) {
+              len += (31 - Math.clz32(diff & -diff)) >>> 3;
+              break;
+            }
+            len += 4;
+          }
+          // A mismatching word already located the differing byte. Only a tail
+          // shorter than a word still needs byte comparisons.
+          if (len + 4 > max) {
+            while (len < max && data[pos + len] === data[cand + len]) len++;
+          }
+          const usable = Math.min(len, remaining);
+          if (usable > best) {
+            best = usable;
+            matchCache[cacheCount++] = (usable << 16) | (pos - cand - 1);
+          }
+          const slot = (cand & WINDOW_MASK) * 2;
+          // At the exact window distance, the candidate shares our ring slot.
+          // Its children have expired; don't copy them into that same slot.
+          if (pos - cand === WINDOW) break;
+          if (len >= nice || len === max) {
+            treeChildren[left] = treeChildren[slot];
+            treeChildren[right] = treeChildren[slot + 1];
+            closed = true;
+            break;
+          }
+          if (data[cand + len] < data[pos + len]) {
+            treeChildren[left] = cand;
+            left = slot + 1;
+            cand = treeChildren[left];
+            leftLength = len;
+          } else {
+            treeChildren[right] = cand;
+            right = slot;
+            cand = treeChildren[right];
+            rightLength = len;
+          }
+        }
+        if (!closed) {
+          treeChildren[left] = NIL;
+          treeChildren[right] = NIL;
+        }
+      }
     }
-    // A mismatching word already located the differing byte. Only a tail
-    // shorter than a word still needs byte comparisons.
-    if (len + 4 > max) {
-      while (len < max && data[pos + len] === data[cand + len]) len++;
+
+    const next = best >= skipLength ? pos + best : pos + 1;
+    if (next > pos + 1) {
+      const distance = cacheCount > startIdx ? (matchCache[cacheCount - 1] & 0xffff) + 1 : 0;
+      insertTreeRange(data, view, dataLen, pos + 1, next, end, insertionDepth, nice, distance, start, baseOffset);
     }
-    const usable = Math.min(len, remaining);
-    if (usable > best) {
-      best = usable;
-      matchCache[cacheCount++] = (usable << 16) | (pos - cand - 1);
-    }
-    const slot = (cand & WINDOW_MASK) * 2;
-    // At the exact window distance, the candidate shares our ring slot.
-    // Its children have expired; don't copy them into that same slot.
-    if (pos - cand === WINDOW) break;
-    if (len >= nice || len === max) {
-      treeChildren[left] = treeChildren[slot];
-      treeChildren[right] = treeChildren[slot + 1];
-      return best;
-    }
-    if (data[cand + len] < data[pos + len]) {
-      treeChildren[left] = cand;
-      left = slot + 1;
-      cand = treeChildren[left];
-      leftLength = len;
-    } else {
-      treeChildren[right] = cand;
-      right = slot;
-      cand = treeChildren[right];
-      rightLength = len;
-    }
+    matchStarts[next - start] = cacheCount;
+    pos = next;
   }
-  treeChildren[left] = NIL;
-  treeChildren[right] = NIL;
-  return best;
+  matchStarts[end - start] = cacheCount;
+  return end;
 }
 
-/** Insert a skipped match interior without collecting unused matches. */
-function insertTree(
-  data: Uint8Array, view: DataView, pos: number, end: number,
-  depth: number, nice: number, knownDistance: number, knownLength: number,
+/** Insert a skipped match interior `[fromPos, toPos)` into the suffix tree without collecting unused matches. */
+function insertTreeRange(
+  data: Uint8Array, view: DataView, dataLen: number,
+  fromPos: number, toPos: number, end: number,
+  depthLimit: number, nice: number, knownDistance: number,
+  blockStart: number, baseOffset: number,
 ): void {
-  const remaining = end - pos;
-  if (remaining < 3) return;
-  const first = remaining >= 4 ? view.getUint32(pos, true) :
-    data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16);
-  const h3 = Math.imul(first & 0xffffff, 0x9e3779b1) >>> (32 - HASH_BITS);
-  head3[h3] = pos + base;
-  if (remaining < 4) return;
-  const hash = Math.imul(first, 0x9e3779b1) >>> (32 - HASH_BITS);
-  let cand = head[hash] - base;
-  head[hash] = pos + base;
-  let left = (pos & WINDOW_MASK) * 2;
-  let right = left + 1;
-  let leftLength = 0;
-  let rightLength = 0;
-  // Once `nice` bytes match, the original search copies the same children
-  // regardless of the rest of the match; no full match length is needed.
-  const max = Math.min(nice, data.length - pos);
-  // Consecutive interior positions meet shifted copies of the same
-  // candidates: if `pos - 1` matched `cand - 1` for n bytes, `pos` matches
-  // `cand` for at least n - 1. Reusing that bound skips most of the long
-  // comparisons in repetitive data and yields the same lengths.
-  const key = pos + base;
-  while (pos - cand <= WINDOW && depth-- > 0) {
-    let len = Math.min(leftLength, rightLength);
-    const before = ((cand - 1) & WINDOW_MASK) * 2;
-    if (lcpMemo[before] === key - 1) {
-      let known = lcpMemo[before + 1] - 1;
-      if (known > max) known = max;
-      if (known > len) len = known;
-    }
-    if (pos - cand === knownDistance && knownLength > len) len = knownLength;
-    while (len + 4 <= max) {
-      const diff = (len === 0 ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
-      if (diff !== 0) {
-        len += (31 - Math.clz32(diff & -diff)) >>> 3;
+  const count = cacheCount;
+  for (let pos = fromPos; pos < toPos; pos++) {
+    matchStarts[pos - blockStart] = count;
+    const remaining = end - pos;
+    if (remaining < 3) continue;
+    const first = remaining >= 4 ? view.getUint32(pos, true) :
+      data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16);
+    const h3 = Math.imul(first & 0xffffff, 0x9e3779b1) >>> (32 - HASH_BITS);
+    head3[h3] = pos + baseOffset;
+    if (remaining < 4) continue;
+    const hash = Math.imul(first, 0x9e3779b1) >>> (32 - HASH_BITS);
+    let cand = head[hash] - baseOffset;
+    head[hash] = pos + baseOffset;
+    let left = (pos & WINDOW_MASK) * 2;
+    let right = left + 1;
+    let leftLength = 0;
+    let rightLength = 0;
+    // Once `nice` bytes match, the original search copies the same children
+    // regardless of the rest of the match; no full match length is needed.
+    const max = Math.min(nice, dataLen - pos);
+    const knownLength = toPos - pos;
+    // Consecutive interior positions meet shifted copies of the same
+    // candidates: if `pos - 1` matched `cand - 1` for n bytes, `pos` matches
+    // `cand` for at least n - 1. Reusing that bound skips most of the long
+    // comparisons in repetitive data and yields the same lengths.
+    const key = pos + baseOffset;
+    let depth = depthLimit;
+    let closed = false;
+    while (pos - cand <= WINDOW && depth-- > 0) {
+      let len = Math.min(leftLength, rightLength);
+      const before = ((cand - 1) & WINDOW_MASK) * 2;
+      if (lcpMemo[before] === key - 1) {
+        let known = lcpMemo[before + 1] - 1;
+        if (known > max) known = max;
+        if (known > len) len = known;
+      }
+      if (pos - cand === knownDistance && knownLength > len) len = knownLength;
+      while (len + 4 <= max) {
+        const diff = (len === 0 ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
+        if (diff !== 0) {
+          len += (31 - Math.clz32(diff & -diff)) >>> 3;
+          break;
+        }
+        len += 4;
+      }
+      if (len + 4 > max) {
+        while (len < max && data[pos + len] === data[cand + len]) len++;
+      }
+      const slot = (cand & WINDOW_MASK) * 2;
+      lcpMemo[slot] = key;
+      lcpMemo[slot + 1] = len;
+      if (pos - cand === WINDOW) break;
+      if (len >= max) {
+        treeChildren[left] = treeChildren[slot];
+        treeChildren[right] = treeChildren[slot + 1];
+        closed = true;
         break;
       }
-      len += 4;
+      if (data[cand + len] < data[pos + len]) {
+        treeChildren[left] = cand;
+        left = slot + 1;
+        cand = treeChildren[left];
+        leftLength = len;
+      } else {
+        treeChildren[right] = cand;
+        right = slot;
+        cand = treeChildren[right];
+        rightLength = len;
+      }
     }
-    if (len + 4 > max) {
-      while (len < max && data[pos + len] === data[cand + len]) len++;
-    }
-    const slot = (cand & WINDOW_MASK) * 2;
-    lcpMemo[slot] = key;
-    lcpMemo[slot + 1] = len;
-    if (pos - cand === WINDOW) break;
-    if (len >= max) {
-      treeChildren[left] = treeChildren[slot];
-      treeChildren[right] = treeChildren[slot + 1];
-      return;
-    }
-    if (data[cand + len] < data[pos + len]) {
-      treeChildren[left] = cand;
-      left = slot + 1;
-      cand = treeChildren[left];
-      leftLength = len;
-    } else {
-      treeChildren[right] = cand;
-      right = slot;
-      cand = treeChildren[right];
-      rightLength = len;
+    if (!closed) {
+      treeChildren[left] = NIL;
+      treeChildren[right] = NIL;
     }
   }
-  treeChildren[left] = NIL;
-  treeChildren[right] = NIL;
 }
 
 /** Query equal-cost length ranges whose suffix costs strictly decrease. */
@@ -663,7 +708,9 @@ function deflateOptimal(bw: BitWriter | SizeCounter, data: Uint8Array, view: Dat
   const depth = level >= 12 ? 128 : level >= 11 ? 64 : 32;
   const nice = level >= 12 ? MAX_MATCH : 128;
   const skipLength = level >= 12 ? 128 : 32;
-  for (let start = 0; start < data.length;) {
+  const dataLen = data.length;
+  const baseOffset = base;
+  for (let start = 0; start < dataLen;) {
     let end = optimalBlockEnd(data, start);
     let insertionDepth = depth;
     if (fastOptimal && level === 11) {
@@ -681,29 +728,9 @@ function deflateOptimal(bw: BitWriter | SizeCounter, data: Uint8Array, view: Dat
       // maintenance for skipped match interiors gets a smaller budget.
       if (!concentrated && symbols > 16) insertionDepth = 24;
     }
-    cacheCount = 0;
-    for (let pos = start; pos < end;) {
-      // Reserve the worst-case 256 length records before inserting a position.
-      if (cacheCount + MAX_MATCH >= matchCache.length) {
-        end = pos;
-        break;
-      }
-      matchStarts[pos - start] = cacheCount;
-      const len = cacheMatches(data, view, pos, end, depth, nice);
-      const next = len >= skipLength ? pos + len : pos + 1;
-      const distance = cacheCount > matchStarts[pos - start] ? (matchCache[cacheCount - 1] & 0xffff) + 1 : 0;
-      // Update every tree position while skipping long-match interiors in
-      // the parse cache. The known suffix avoids comparing the same run again.
-      for (let p = pos + 1; p < next; p++) {
-        matchStarts[p - start] = cacheCount;
-        insertTree(data, view, p, end, insertionDepth, nice, distance, next - p);
-      }
-      matchStarts[next - start] = cacheCount;
-      pos = next;
-    }
-    matchStarts[end - start] = cacheCount;
+    end = collectBlockMatches(data, view, dataLen, start, end, depth, nice, skipLength, insertionDepth, baseOffset);
     const count = optimalTokens(data, start, end, level >= 12 ? 4 : 3, level >= 12 ? 1 : level >= 11 ? 16 : 32, fastOptimal && level === 11);
-    emitBlock(bw, end === data.length, data, start, end, count);
+    emitBlock(bw, end === dataLen, data, start, end, count);
     start = end;
   }
 }
