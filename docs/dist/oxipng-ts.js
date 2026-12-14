@@ -1161,124 +1161,159 @@ function findWideMatch(data, view, end, pos, chain, nice, prime) {
     }
     return 0 === bestDist ? 0 : bestLen << 16 | bestDist - 1;
 }
-function cacheMatches(data, view, pos, end, depth, nice) {
-    const remaining = end - pos;
-    if (remaining < 3) return 0;
-    const first = remaining >= 4 ? view.getUint32(pos, true) : data[pos] | data[pos + 1] << 8 | data[pos + 2] << 16;
-    const h3 = Math.imul(0xffffff & first, 0x9e3779b1) >>> 32 - HASH_BITS;
-    const b = deflate_base;
-    const short = head3[h3] - b;
-    let best = 2;
-    if (pos - short <= WINDOW && data[short] === data[pos] && data[short + 1] === data[pos + 1] && data[short + 2] === data[pos + 2]) {
-        best = 3;
-        matchCache[cacheCount++] = 196608 | pos - short - 1;
-    }
-    head3[h3] = pos + b;
-    if (remaining < 4) return best;
-    const hash = Math.imul(first, 0x9e3779b1) >>> 32 - HASH_BITS;
-    let cand = deflate_head[hash] - b;
-    deflate_head[hash] = pos + b;
-    let left = (pos & WINDOW_MASK) * 2;
-    let right = left + 1;
-    let leftLength = 0;
-    let rightLength = 0;
-    const max = Math.min(MAX_MATCH, data.length - pos);
-    while(pos - cand <= WINDOW && depth-- > 0){
-        let len = Math.min(leftLength, rightLength);
-        while(len + 4 <= max){
-            const diff = (0 === len ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
-            if (0 !== diff) {
-                len += 31 - Math.clz32(diff & -diff) >>> 3;
-                break;
+function collectBlockMatches(data, view, dataLen, start, end, depthLimit, nice, skipLength, insertionDepth, baseOffset) {
+    cacheCount = 0;
+    const matchCacheLimit = matchCache.length - MAX_MATCH;
+    for(let pos = start; pos < end;){
+        if (cacheCount >= matchCacheLimit) {
+            end = pos;
+            break;
+        }
+        const startIdx = cacheCount;
+        matchStarts[pos - start] = startIdx;
+        const remaining = end - pos;
+        let best = 0;
+        if (remaining >= 3) {
+            const first = remaining >= 4 ? view.getUint32(pos, true) : data[pos] | data[pos + 1] << 8 | data[pos + 2] << 16;
+            const h3 = Math.imul(0xffffff & first, 0x9e3779b1) >>> 32 - HASH_BITS;
+            const short = head3[h3] - baseOffset;
+            best = 2;
+            if (pos - short <= WINDOW && data[short] === data[pos] && data[short + 1] === data[pos + 1] && data[short + 2] === data[pos + 2]) {
+                best = 3;
+                matchCache[cacheCount++] = 196608 | pos - short - 1;
             }
-            len += 4;
+            head3[h3] = pos + baseOffset;
+            if (remaining >= 4) {
+                const hash = Math.imul(first, 0x9e3779b1) >>> 32 - HASH_BITS;
+                let cand = deflate_head[hash] - baseOffset;
+                deflate_head[hash] = pos + baseOffset;
+                let left = (pos & WINDOW_MASK) * 2;
+                let right = left + 1;
+                let leftLength = 0;
+                let rightLength = 0;
+                const max = Math.min(MAX_MATCH, dataLen - pos);
+                let depth = depthLimit;
+                let closed = false;
+                while(pos - cand <= WINDOW && depth-- > 0){
+                    let len = Math.min(leftLength, rightLength);
+                    while(len + 4 <= max){
+                        const diff = (0 === len ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
+                        if (0 !== diff) {
+                            len += 31 - Math.clz32(diff & -diff) >>> 3;
+                            break;
+                        }
+                        len += 4;
+                    }
+                    if (len + 4 > max) while(len < max && data[pos + len] === data[cand + len])len++;
+                    const usable = Math.min(len, remaining);
+                    if (usable > best) {
+                        best = usable;
+                        matchCache[cacheCount++] = usable << 16 | pos - cand - 1;
+                    }
+                    const slot = (cand & WINDOW_MASK) * 2;
+                    if (pos - cand === WINDOW) break;
+                    if (len >= nice || len === max) {
+                        treeChildren[left] = treeChildren[slot];
+                        treeChildren[right] = treeChildren[slot + 1];
+                        closed = true;
+                        break;
+                    }
+                    if (data[cand + len] < data[pos + len]) {
+                        treeChildren[left] = cand;
+                        left = slot + 1;
+                        cand = treeChildren[left];
+                        leftLength = len;
+                    } else {
+                        treeChildren[right] = cand;
+                        right = slot;
+                        cand = treeChildren[right];
+                        rightLength = len;
+                    }
+                }
+                if (!closed) {
+                    treeChildren[left] = NIL;
+                    treeChildren[right] = NIL;
+                }
+            }
         }
-        if (len + 4 > max) while(len < max && data[pos + len] === data[cand + len])len++;
-        const usable = Math.min(len, remaining);
-        if (usable > best) {
-            best = usable;
-            matchCache[cacheCount++] = usable << 16 | pos - cand - 1;
+        const next = best >= skipLength ? pos + best : pos + 1;
+        if (next > pos + 1) {
+            const distance = cacheCount > startIdx ? (0xffff & matchCache[cacheCount - 1]) + 1 : 0;
+            insertTreeRange(data, view, dataLen, pos + 1, next, end, insertionDepth, nice, distance, start, baseOffset);
         }
-        const slot = (cand & WINDOW_MASK) * 2;
-        if (pos - cand === WINDOW) break;
-        if (len >= nice || len === max) {
-            treeChildren[left] = treeChildren[slot];
-            treeChildren[right] = treeChildren[slot + 1];
-            return best;
-        }
-        if (data[cand + len] < data[pos + len]) {
-            treeChildren[left] = cand;
-            left = slot + 1;
-            cand = treeChildren[left];
-            leftLength = len;
-        } else {
-            treeChildren[right] = cand;
-            right = slot;
-            cand = treeChildren[right];
-            rightLength = len;
-        }
+        matchStarts[next - start] = cacheCount;
+        pos = next;
     }
-    treeChildren[left] = NIL;
-    treeChildren[right] = NIL;
-    return best;
+    matchStarts[end - start] = cacheCount;
+    return end;
 }
-function insertTree(data, view, pos, end, depth, nice, knownDistance, knownLength) {
-    const remaining = end - pos;
-    if (remaining < 3) return;
-    const first = remaining >= 4 ? view.getUint32(pos, true) : data[pos] | data[pos + 1] << 8 | data[pos + 2] << 16;
-    const h3 = Math.imul(0xffffff & first, 0x9e3779b1) >>> 32 - HASH_BITS;
-    head3[h3] = pos + deflate_base;
-    if (remaining < 4) return;
-    const hash = Math.imul(first, 0x9e3779b1) >>> 32 - HASH_BITS;
-    let cand = deflate_head[hash] - deflate_base;
-    deflate_head[hash] = pos + deflate_base;
-    let left = (pos & WINDOW_MASK) * 2;
-    let right = left + 1;
-    let leftLength = 0;
-    let rightLength = 0;
-    const max = Math.min(nice, data.length - pos);
-    const key = pos + deflate_base;
-    while(pos - cand <= WINDOW && depth-- > 0){
-        let len = Math.min(leftLength, rightLength);
-        const before = (cand - 1 & WINDOW_MASK) * 2;
-        if (lcpMemo[before] === key - 1) {
-            let known = lcpMemo[before + 1] - 1;
-            if (known > max) known = max;
-            if (known > len) len = known;
-        }
-        if (pos - cand === knownDistance && knownLength > len) len = knownLength;
-        while(len + 4 <= max){
-            const diff = (0 === len ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
-            if (0 !== diff) {
-                len += 31 - Math.clz32(diff & -diff) >>> 3;
+function insertTreeRange(data, view, dataLen, fromPos, toPos, end, depthLimit, nice, knownDistance, blockStart, baseOffset) {
+    const count = cacheCount;
+    for(let pos = fromPos; pos < toPos; pos++){
+        matchStarts[pos - blockStart] = count;
+        const remaining = end - pos;
+        if (remaining < 3) continue;
+        const first = remaining >= 4 ? view.getUint32(pos, true) : data[pos] | data[pos + 1] << 8 | data[pos + 2] << 16;
+        const h3 = Math.imul(0xffffff & first, 0x9e3779b1) >>> 32 - HASH_BITS;
+        head3[h3] = pos + baseOffset;
+        if (remaining < 4) continue;
+        const hash = Math.imul(first, 0x9e3779b1) >>> 32 - HASH_BITS;
+        let cand = deflate_head[hash] - baseOffset;
+        deflate_head[hash] = pos + baseOffset;
+        let left = (pos & WINDOW_MASK) * 2;
+        let right = left + 1;
+        let leftLength = 0;
+        let rightLength = 0;
+        const max = Math.min(nice, dataLen - pos);
+        const knownLength = toPos - pos;
+        const key = pos + baseOffset;
+        let depth = depthLimit;
+        let closed = false;
+        while(pos - cand <= WINDOW && depth-- > 0){
+            let len = Math.min(leftLength, rightLength);
+            const before = (cand - 1 & WINDOW_MASK) * 2;
+            if (lcpMemo[before] === key - 1) {
+                let known = lcpMemo[before + 1] - 1;
+                if (known > max) known = max;
+                if (known > len) len = known;
+            }
+            if (pos - cand === knownDistance && knownLength > len) len = knownLength;
+            while(len + 4 <= max){
+                const diff = (0 === len ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
+                if (0 !== diff) {
+                    len += 31 - Math.clz32(diff & -diff) >>> 3;
+                    break;
+                }
+                len += 4;
+            }
+            if (len + 4 > max) while(len < max && data[pos + len] === data[cand + len])len++;
+            const slot = (cand & WINDOW_MASK) * 2;
+            lcpMemo[slot] = key;
+            lcpMemo[slot + 1] = len;
+            if (pos - cand === WINDOW) break;
+            if (len >= max) {
+                treeChildren[left] = treeChildren[slot];
+                treeChildren[right] = treeChildren[slot + 1];
+                closed = true;
                 break;
             }
-            len += 4;
+            if (data[cand + len] < data[pos + len]) {
+                treeChildren[left] = cand;
+                left = slot + 1;
+                cand = treeChildren[left];
+                leftLength = len;
+            } else {
+                treeChildren[right] = cand;
+                right = slot;
+                cand = treeChildren[right];
+                rightLength = len;
+            }
         }
-        if (len + 4 > max) while(len < max && data[pos + len] === data[cand + len])len++;
-        const slot = (cand & WINDOW_MASK) * 2;
-        lcpMemo[slot] = key;
-        lcpMemo[slot + 1] = len;
-        if (pos - cand === WINDOW) break;
-        if (len >= max) {
-            treeChildren[left] = treeChildren[slot];
-            treeChildren[right] = treeChildren[slot + 1];
-            return;
-        }
-        if (data[cand + len] < data[pos + len]) {
-            treeChildren[left] = cand;
-            left = slot + 1;
-            cand = treeChildren[left];
-            leftLength = len;
-        } else {
-            treeChildren[right] = cand;
-            right = slot;
-            cand = treeChildren[right];
-            rightLength = len;
+        if (!closed) {
+            treeChildren[left] = NIL;
+            treeChildren[right] = NIL;
         }
     }
-    treeChildren[left] = NIL;
-    treeChildren[right] = NIL;
 }
 function monotoneMatch(i, first, last, best) {
     let length = 0;
@@ -1451,7 +1486,9 @@ function deflateOptimal(bw, data, view, level, fastOptimal = false) {
     const depth = level >= 12 ? 128 : level >= 11 ? 64 : 32;
     const nice = level >= 12 ? MAX_MATCH : 128;
     const skipLength = level >= 12 ? 128 : 32;
-    for(let start = 0; start < data.length;){
+    const dataLen = data.length;
+    const baseOffset = deflate_base;
+    for(let start = 0; start < dataLen;){
         let end = optimalBlockEnd(data, start);
         let insertionDepth = depth;
         if (fastOptimal && 11 === level) {
@@ -1468,26 +1505,9 @@ function deflateOptimal(bw, data, view, level, fastOptimal = false) {
             }
             if (!concentrated && symbols > 16) insertionDepth = 24;
         }
-        cacheCount = 0;
-        for(let pos = start; pos < end;){
-            if (cacheCount + MAX_MATCH >= matchCache.length) {
-                end = pos;
-                break;
-            }
-            matchStarts[pos - start] = cacheCount;
-            const len = cacheMatches(data, view, pos, end, depth, nice);
-            const next = len >= skipLength ? pos + len : pos + 1;
-            const distance = cacheCount > matchStarts[pos - start] ? (0xffff & matchCache[cacheCount - 1]) + 1 : 0;
-            for(let p = pos + 1; p < next; p++){
-                matchStarts[p - start] = cacheCount;
-                insertTree(data, view, p, end, insertionDepth, nice, distance, next - p);
-            }
-            matchStarts[next - start] = cacheCount;
-            pos = next;
-        }
-        matchStarts[end - start] = cacheCount;
+        end = collectBlockMatches(data, view, dataLen, start, end, depth, nice, skipLength, insertionDepth, baseOffset);
         const count = optimalTokens(data, start, end, level >= 12 ? 4 : 3, level >= 12 ? 1 : level >= 11 ? 16 : 32, fastOptimal && 11 === level);
-        emitBlock(bw, end === data.length, data, start, end, count);
+        emitBlock(bw, end === dataLen, data, start, end, count);
         start = end;
     }
 }

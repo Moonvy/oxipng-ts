@@ -61,11 +61,23 @@ describe('website benchmark data', () => {
     const engines = normalizeBenchmark(report).all.engines;
     const normal = raceMetrics(engines), faster = raceMetrics(engines, 4);
     normal.forEach((engine, index) => {
+      expect(engine.rank).toBe(index + 1);
+      if (index > 0) expect(engine.ms).toBeGreaterThanOrEqual(normal[index - 1].ms);
       expect(engine.rate / normal[0].rate).toBeCloseTo(normal[0].ms / engine.ms);
       expect(engine.durationMs / normal[0].durationMs).toBeCloseTo(engine.ms / normal[0].ms);
       expect(faster[index].durationMs).toBeCloseTo(engine.durationMs / 4);
       expect(faster[index].rate).toBe(engine.rate);
     });
+  });
+
+  it('extracts concise runtime versions for each engine', () => {
+    const byId = Object.fromEntries(normalizeBenchmark(report).all.engines.map(engine => [engine.id, engine]));
+    expect(byId.rust.runtimeVersion).toBe('v10.2.1');
+    expect(byId.node.runtimeVersion).toBe(report.environment.node);
+    expect(byId.tsn.runtimeVersion).toBe('v0.3.2');
+    expect(byId.scriptc.runtimeVersion).toBe('v0.5.2');
+    expect(byId.porffor.runtimeVersion).toBe('alpha 27');
+    expect(byId.porffor.runtimeVersionFull).toBe(report.porffor.build.version);
   });
 
   it.each([0, -1, NaN, Infinity])('rejects invalid timing %s instead of animating fabricated data', ms => {

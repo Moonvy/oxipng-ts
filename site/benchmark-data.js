@@ -14,6 +14,18 @@ function number(value, label, minimum = 0) {
   return value;
 }
 
+/** 提取适合图表展示的简洁运行时版本号，去掉重复引擎名前缀与括号内的构建哈希。 */
+function formatRuntimeVersion(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .trim()
+    .replace(/^(?:oxipng|node(?:\.js)?|porffor|scriptc|tsn)\s+/i, '')
+    .replace(/\s*\([^)]*\)\s*$/, '')
+    .trim();
+  if (!cleaned) return '';
+  return /^\d/.test(cleaned) ? `v${cleaned}` : cleaned;
+}
+
 export function normalizeBenchmark(report) {
   if (!report || !Array.isArray(report.rows) || report.rows.length === 0 ||
       typeof report.generatedAt !== 'string' || !Number.isFinite(Date.parse(report.generatedAt))) {
@@ -33,10 +45,25 @@ export function normalizeBenchmark(report) {
   }
   const activeEngines = ENGINES.filter(engine => ['rust', 'node'].includes(engine.id) ||
     report[engine.id] !== undefined || report.rows.some(row => row[engine.sizeKey] !== undefined || row[engine.timeKey] !== undefined));
+  const rawRuntimeVersions = {
+    rust: report.native?.version ?? '',
+    node: report.environment?.node ?? '',
+    porffor: report.porffor?.build?.version ?? '',
+    scriptc: report.scriptc?.build?.version ?? '',
+    tsn: report.tsn?.build?.version ?? '',
+  };
+  const enginesWithVersion = activeEngines.map(engine => {
+    const full = typeof rawRuntimeVersions[engine.id] === 'string' ? rawRuntimeVersions[engine.id].trim() : '';
+    return {
+      ...engine,
+      runtimeVersion: formatRuntimeVersion(full),
+      runtimeVersionFull: full,
+    };
+  });
   const rows = report.rows.map((row, index) => {
     if (typeof row.name !== 'string' || !row.name) throw new Error('benchmark 样本名称无效');
     const inputBytes = number(row.originalSize, `${row.name} 原始尺寸`, 1);
-    const engines = activeEngines.map(engine => ({
+    const engines = enginesWithVersion.map(engine => ({
       ...engine,
       bytes: number(row[engine.sizeKey], `${row.name} ${engine.label} 尺寸`),
       ms: number(row[engine.timeKey], `${row.name} ${engine.label} 耗时`, Number.MIN_VALUE),
@@ -46,7 +73,7 @@ export function normalizeBenchmark(report) {
   const all = {
     id: 'all', name: `全部 ${rows.length} 张图片`,
     inputBytes: rows.reduce((sum, row) => sum + row.inputBytes, 0),
-    engines: activeEngines.map((engine, index) => ({ ...engine,
+    engines: enginesWithVersion.map((engine, index) => ({ ...engine,
       bytes: rows.reduce((sum, row) => sum + row.engines[index].bytes, 0),
       ms: rows.reduce((sum, row) => sum + row.engines[index].ms, 0),
     })),
@@ -58,7 +85,7 @@ export function normalizeBenchmark(report) {
     scriptc: report.scriptc?.startupMs ?? report.totals?.scriptcStartupMs,
     tsn: report.tsn?.startupMs ?? report.totals?.tsnStartupMs,
   };
-  const startups = activeEngines.map(engine => {
+  const startups = enginesWithVersion.map(engine => {
     const value = startupValues[engine.id];
     return { ...engine, startupMs: value == null ? null : number(value, `${engine.label} 启动耗时`) };
   });
@@ -85,11 +112,16 @@ export function normalizeBenchmark(report) {
   };
 }
 
-/** Relative rate and traversal duration are both derived from the same times. */
+/** 按压缩耗时从快到慢排序，并基于同一组耗时派生相对速率与动画周期。 */
 export function raceMetrics(engines, playback = 1) {
   number(playback, '演示倍速', Number.MIN_VALUE);
-  const fastestMs = Math.min(...engines.map(engine => number(engine.ms, '动画耗时', Number.MIN_VALUE)));
-  return engines.map(engine => ({ ...engine,
+  const sorted = [...engines]
+    .map(engine => ({ ...engine, ms: number(engine.ms, '动画耗时', Number.MIN_VALUE) }))
+    .sort((a, b) => a.ms - b.ms);
+  const fastestMs = sorted[0].ms;
+  return sorted.map((engine, index) => ({
+    ...engine,
+    rank: index + 1,
     rate: fastestMs / engine.ms,
     durationMs: 1600 * engine.ms / fastestMs / playback,
   }));

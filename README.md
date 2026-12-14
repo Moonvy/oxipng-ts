@@ -1,10 +1,13 @@
 # oxipng-ts
 
-A lossless PNG/APNG optimizer ported from Rust [oxipng](https://github.com/oxipng/oxipng)
-to pure TypeScript. Runs in browsers and Node.js, with a CLI and optional native
-builds using [Porffor](https://porffor.dev/), [ScriptC](https://scriptc.dev/), and
-[Perry](https://www.perryts.com/).
-The compression core has no runtime dependencies, WASM, or native addons.
+A lossless PNG/APNG optimizer ported from Rust
+[oxipng](https://github.com/oxipng/oxipng) to pure TypeScript. Runs in browsers
+and Node.js, with a CLI and optional AOT native builds using
+[tsn](https://tsn.build/), [ScriptC](https://scriptc.dev/),
+[Porffor](https://porffor.dev/), and [Perry](https://www.perryts.com/).
+
+The compression core has zero runtime dependencies, no WASM, and no native
+addons.
 
 ## Install
 
@@ -23,13 +26,14 @@ const output = await oxipng(input, options);
 const syncOutput = oxipngSync(input, options);
 ```
 
-Both APIs return PNG bytes and keep the original bytes when no improvement is
+Both APIs return PNG bytes and keep the original input when no improvement is
 possible. Presets range from `0` (fastest) to `6` (`Options.maxCompression()`).
+Preset `2` balances speed and ratio via adaptive filter scoring and match
+search.
+
 `Options` controls filtering, color/bit-depth/palette reductions, interlacing,
 chunk stripping, DEFLATE settings, timeouts, and decompressed size limits.
-`RawImage.createOptimizedPng()` accepts raw pixel data.
-
-Preset `2` balances speed and ratio via adaptive filter scoring and match search.
+`RawImage.createOptimizedPng()` accepts raw pixel data directly.
 
 For file I/O in Node.js:
 
@@ -52,94 +56,134 @@ cat input.png | npx oxipng-ts - > output.png
 npx oxipng-ts --help
 ```
 
-Supports recursive directories, stdin/stdout, JSON output, metadata preservation,
-and compression controls (runs single-threaded in pure TypeScript).
+Supports recursive directories, stdin/stdout, JSON output, metadata
+preservation, and compression controls (runs single-threaded in pure
+TypeScript).
 
-## Development
+## Benchmark
 
-Use Node.js 20+ for the library, or **Node.js 24+** to build the ScriptC target.
-Node.js is the reference runtime: day-to-day development and `npm test` only
-need Node. Native targets (Porffor, ScriptC, Perry) and the Rust WASM checks
-are opt-in.
+8 sample PNGs (`6.71 MB` total), preset `-o 2`, Apple M3 Pro (`darwin/arm64`),
+Node `v26.11.1`, fresh process per file including startup and I/O. All
+TypeScript targets produce **byte-identical** outputs (`4,954,985 B`, `+3.66%`
+vs Rust `libdeflate`).
+
+| Target | Version | Startup | Total time | vs Node |
+| --- | --- | ---: | ---: | ---: |
+| Rust `oxipng` | `10.2.1` | `5.5 ms` | `5,207.5 ms` | `0.64×` |
+| **tsn** | `0.3.2` | `4.6 ms` | `6,469.2 ms` | `0.79×` |
+| Node.js | `v26.11.1` | `40.7 ms` | `8,141.6 ms` | `1.00×` |
+| ScriptC | `0.5.2` | `2.8 ms` | `10,298.4 ms` | `1.26×` |
+| Porffor | `alpha 27` | `3.7 ms` | `29,918.7 ms` | `3.67×` |
+
+> Rust `oxipng` uses C `libdeflate` with multi-threading enabled; all
+> TypeScript targets run the built-in DEFLATE engine synchronously on one
+> thread. Full per-file breakdown: [benchmark/REPORT.md](benchmark/REPORT.md).
+
+### Running benchmarks
 
 ```sh
-npm ci
-npm run check       # typecheck + Node tests (the normal dev loop)
-npm test            # Node tests only
-npm run test:watch  # Node tests in watch mode
-npm run cli -- -o 2 input.png   # run the CLI from source, no build needed
-npm run build:ts    # ESM, CJS, declarations, and Node CLI → dist/js
-npm run build:site  # GitHub Pages static site → docs
+# CLI benchmark: Rust oxipng vs Node & built native targets
+npm run benchmark
+
+# UPNG.js comparison (-o 0 through -o 3)
+npm run benchmark:upng -- --runs 5
+
+# Runtime comparison: Rust (1 thread) vs Node, Bun, and Deno
+npm run benchmark:runtime -- --levels 0,1,2,3,4,5,6
+
+# Rust WASM comparison (build WASM first)
+npm run build:wasm
+npm run benchmark:wasm
 ```
 
-Optional native/runtime checks (not part of `npm test`):
+`npm run benchmark` automatically discovers built binaries in `dist/bin` and
+compares them against Rust `oxipng` (`brew install oxipng`, or override via
+`OXIPNG_BIN`). See [benchmark/README.md](benchmark/README.md),
+[benchmark/UPNG-REPORT.md](benchmark/UPNG-REPORT.md), and
+[benchmark/PERFORMANCE.md](benchmark/PERFORMANCE.md).
 
-```sh
-npm run build:bin   # Porffor, ScriptC, and Perry → dist/bin
-npm run test:native # Porffor/ScriptC/WASM test files (built binaries only)
-```
+## Native CLI
 
-### Native CLI
-
-Ahead-of-time (AOT) native binaries compile the shared TypeScript core into standalone executables with zero runtime dependencies. A C compiler (`cc` or `CC=clang`) is required.
+Ahead-of-time (AOT) native builds compile the shared TypeScript core into
+standalone executables with zero runtime dependencies. A C compiler (`cc` or
+`CC=clang`) is required.
 
 | Target | Prerequisite | Output |
 | --- | --- | --- |
-| [Porffor](https://porffor.dev/) | [alpha 17](https://github.com/CanadaHonk/porffor/releases/tag/alpha-17), `porf` on PATH | `dist/bin/oxipng-ts-porffor` |
-| [ScriptC](https://scriptc.dev/) | Node.js 24+, `@scriptc/compiler@0.2.8` (installed via `npm ci`) | `dist/bin/oxipng-ts-scriptc` |
-| [Perry](https://www.perryts.com/) | `bun add --global @perryts/perry`, `perry` on PATH | `dist/bin/oxipng-perry` |
+| [tsn](https://tsn.build/) | `tsn` `0.3.2` (`~/.local/bin/tsn` or PATH) | `dist/bin/oxipng-ts-tsn` |
+| [ScriptC](https://scriptc.dev/) | Node.js 24+, `@scriptc/compiler@0.5.2` | `dist/bin/oxipng-ts-scriptc` |
+| [Porffor](https://porffor.dev/) | [alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27), `porf` on PATH | `dist/bin/oxipng-ts-porffor` |
+| [Perry](https://www.perryts.com/) | `bun add --global @perryts/perry` | `dist/bin/oxipng-perry` |
 
 ```sh
-bun run build:bin                      # build targets with available compilers
-bun run build:bin -- perry             # build specific target(s)
-bun run build:bin -- porffor scriptc
+npm run build:bin                    # build all available targets
+npm run build:bin -- tsn             # build a specific target
+npm run build:bin -- porffor scriptc # build selected targets
 
-./dist/bin/oxipng-perry --out output.png input.png
+./dist/bin/oxipng-ts-tsn -o 2 --out output.png input.png
 npm run test:porffor
 npm run test:scriptc
 ```
 
-Compiler binaries outside `PATH` can be specified via `PORFFOR_BIN`, `SCRIPTC_BIN`, or `PERRY_BIN`. Set `<TARGET>_KEEP_BUILD=1` to retain intermediate build artifacts.
+Compiler binaries outside `PATH` can be specified via `TSN_BIN`, `PORFFOR_BIN`,
+`SCRIPTC_BIN`, or `PERRY_BIN`. Set `<TARGET>_KEEP_BUILD=1` to retain
+intermediate build artifacts.
+
+## Compression
+
+The built-in TypeScript DEFLATE engine uses custom LZ77 and dynamic Huffman
+coding:
+
+- **Levels 7–9**: Hash-chain match finder (3–4 byte matches with 8-byte hash
+  chains).
+- **Levels 10–12**: 4-byte-prefix binary tree caching match alternatives,
+  seeded Huffman cost modeling, and multi-pass optimal parsing.
+- **Block splitting**: Guided by byte-distribution changes (capped at 65,535
+  bytes per block).
+
+Optimization remains lossless unless explicitly lossy options (such as
+`--scale16`) are enabled.
+
+> **Note**: Rust `oxipng` uses C `libdeflate`, so minor differences in output
+> size or reduction decisions may occur. The `libdeflater` option configures
+> matching compression levels without loading external libraries; `zopfli`
+> currently maps to level 12.
+
+## Development
+
+Use Node.js 20+ for the library, or **Node.js 24+** to build the ScriptC
+target. Node.js is the reference runtime: day-to-day development and `npm test`
+only require Node. Native targets (`tsn`, ScriptC, Porffor, Perry) and Rust
+WASM checks are opt-in.
+
+```sh
+npm ci
+npm run check                  # typecheck + Node tests
+npm test                       # Node tests only
+npm run test:watch             # Node tests in watch mode
+npm run cli -- -o 2 input.png  # run CLI from source, no build
+npm run build:ts               # ESM, CJS, d.ts, CLI → dist/js
+npm run build:site             # static site → docs
+```
+
+Optional native checks (not part of `npm test`):
+
+```sh
+npm run build:bin              # native targets → dist/bin
+npm run test:native            # built native/WASM test suites
+```
 
 ### Browser demo
 
 ```sh
 npm run build:ts
 npm run build:site
-npm run site        # http://localhost:5199
+npm run site                   # http://localhost:5199
 ```
 
-The demo runs completely client-side (no images are uploaded) and includes an interactive optimizer and benchmark visualizations driven by `benchmark/results.json`. The static site builds to `docs/` for GitHub Pages.
-
-### Benchmark
-
-Compare performance and byte parity against upstream Rust oxipng (`brew install oxipng`):
-
-```sh
-npm run benchmark
-```
-
-Discovers built binaries in `dist/bin` and benchmarks Node and native targets against Rust `oxipng` (or `OXIPNG_BIN`). See [benchmark/README.md](benchmark/README.md) and [benchmark/REPORT.md](benchmark/REPORT.md).
-
-For the UPNG.js comparison (`-o 0` through `-o 3`):
-
-```sh
-npm run benchmark:upng -- --runs 5
-```
-
-See [benchmark/UPNG-REPORT.md](benchmark/UPNG-REPORT.md).
-
-## Compression
-
-The built-in TypeScript DEFLATE engine uses custom LZ77 and dynamic Huffman coding:
-- **Levels 7–9**: Hash-chain match finder (3–4 byte matches with 8-byte hash chains).
-- **Levels 10–12**: 4-byte-prefix binary tree caching match alternatives, seeded Huffman cost modeling, and multi-pass optimal parsing.
-- **Block splitting**: Guided by byte-distribution changes (capped at 65,535 bytes per block).
-
-Optimization remains lossless unless explicitly lossy options (such as `--scale16`) are specified.
-
-> **Note**: Rust oxipng uses C `libdeflate`, so minor differences in output size or reduction decisions may occur. The `libdeflater` option configures matching compression levels without loading external libraries; `zopfli` currently maps to level 12.
-> See [benchmark/PERFORMANCE.md](benchmark/PERFORMANCE.md) for detailed measurements.
+The demo runs completely client-side (no images are uploaded) and includes an
+interactive optimizer plus benchmark visualizations driven by
+`benchmark/results.json`. The static site builds to `docs/` for GitHub Pages.
 
 ## Project layout
 
@@ -148,21 +192,11 @@ Optimization remains lossless unless explicitly lossy options (such as `--scale1
 | `src/index.ts`, `src/node.ts` | Universal and Node library APIs |
 | `src/cli.ts`, `src/cli-main.ts` | Node entry and shared CLI |
 | `src/png/`, `src/headers.ts`, `src/apng.ts` | PNG/APNG parsing and encoding |
-| `src/optimize.ts`, `src/evaluate.ts`, `src/reduction/`, `src/filters/`, `src/deflate/` | Optimization and compression core |
-| `src/porffor/`, `src/scriptc/`, `src/perry/`, `scripts/` | Native adapters and build tools |
-| `test/`, `benchmark/`, `site/`, `docs/` | Regression tests, benchmark, site source, GitHub Pages output |
+| `src/optimize.ts`, `src/evaluate.ts` | Optimization and filter evaluation |
+| `src/reduction/`, `src/filters/`, `src/deflate/` | Reductions, filters, DEFLATE core |
+| `src/porffor/`, `src/scriptc/`, `src/perry/`, `scripts/` | Native adapters and build scripts |
+| `test/`, `benchmark/`, `site/`, `docs/` | Tests, benchmarks, site source, GitHub Pages output |
 
 ## License
 
 MIT. Ported from [oxipng](https://github.com/oxipng/oxipng), also MIT licensed.
-
-### Rust WASM benchmark
-
-Build upstream Rust oxipng as WASM with `npm run build:wasm`, then compare
-optimized PNG sizes and synchronous API speeds at presets `-o 0–6` using
-`npm run benchmark:wasm`. See [WASM benchmark instructions](benchmark/README.md#rust-oxipng-wasm-comparison)
-for prerequisites, measurement details, and reports.
-
-Compare Rust, Node, Bun and Deno with `npm run benchmark:runtime`. It prints
-formatted tables and terminal bar charts; use `-- --levels 0,1,2,3,4,5,6` to
-compare all presets. See [runtime benchmark instructions](benchmark/README.md#rust--node--bun--deno-runtime-comparison).

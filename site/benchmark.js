@@ -37,7 +37,18 @@ function renderRace(row) {
     lane.style.setProperty('--time-width', `${engine.ms / slowestMs * 100}%`);
     const heading = element('div', 'lane-heading');
     const name = element('span', 'lane-name');
-    name.append(element('i', 'lane-mark'), element('span', '', engine.label));
+    name.append(
+      element('span', 'lane-rank', `#${engine.rank}`),
+      element('i', 'lane-mark'),
+      element('span', '', engine.label),
+    );
+    if (engine.runtimeVersion) {
+      const version = element('span', 'lane-version', engine.runtimeVersion);
+      if (engine.runtimeVersionFull && engine.runtimeVersionFull !== engine.runtimeVersion) {
+        version.title = engine.runtimeVersionFull;
+      }
+      name.append(version);
+    }
     heading.append(name, element('small', '', `${formatSeconds(engine.ms)} · ${engine.rate.toFixed(2)}× 速率`));
     const track = element('div', 'race-track');
     track.setAttribute('aria-hidden', 'true');
