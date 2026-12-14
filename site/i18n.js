@@ -1,19 +1,25 @@
 // Shared translations for static content and dynamically rendered UI.
 (() => {
   const translations = {
+  "静态图片与动画": "Still and animated images",
+  "运行时依赖": "Runtime dependencies",
+  "与 Rust 版 oxipng 对比": "Node.js vs. Rust oxipng",
+  "相对压缩速度": "Relative compression speed",
+  "暂停动画": "Pause animation",
+  "播放动画": "Play animation",
   "跳到主要内容": "Skip to main content",
   "oxipng-ts 首页": "oxipng-ts home",
   "主导航": "Main navigation",
   "性能实测": "Benchmarks",
   "本地压缩": "Local compression",
   "开始使用": "Get started",
-  "PNG 无损压缩。": "Lossless PNG compression.",
-  "TypeScript 实现。": "Built with TypeScript.",
-  "将 oxipng 从 Rust 迁移到 TypeScript，支持浏览器和 Nodejs。并可编译为二进制文件。": "oxipng ported from Rust to TypeScript. Runs in browsers and Node.js, and compiles to native binaries.",
+  "PNG 无损压缩": "Lossless PNG compression",
+  "TypeScript 实现": "Built with TypeScript",
+  "图片在浏览器中压缩，无需上传。也可以把 oxipng-ts 集成到项目中，在 Node.js 或浏览器里运行。": "Compress images locally without uploading them. Add oxipng-ts to your project to run it in Node.js or the browser.",
   "开始压缩": "Compress an image",
   "GitHub 仓库": "GitHub repository",
   "在 GitHub 打开 oxipng-ts 仓库": "Open the oxipng-ts repository on GitHub",
-  "查看 benchmark": "View benchmarks",
+  "查看性能实测": "View benchmarks",
   "Node.js 耗时 / Rust": "Node.js time / Rust",
   "Node.js 尺寸比 Rust": "Node.js size vs. Rust",
   "纯 TS": "Pure TS",
@@ -30,7 +36,7 @@
   "零运行时依赖": "Zero runtime dependencies",
   "无需 WASM 或原生插件。": "No WASM or native plugins required.",
   "性能测试": "Performance benchmarks",
-  "各构建目标使用相同样本和压缩预设。": "All build targets use the same samples and compression preset.",
+  "选择样本，对比相同预设下各命令行工具的耗时和输出体积。": "Choose a sample to compare CLI timings and output sizes using the same preset.",
   "比较样本": "Sample",
   "全部样本": "All samples",
   "重新读取最新 benchmark 数据": "Reload the latest benchmark data",
@@ -93,7 +99,7 @@
   "下载优化图片": "Download optimized image",
   "再试一张": "Try another image",
   "安装与调用": "Install and use",
-  "支持 CLI、ESM 和 CJS。": "Supports CLI, ESM, and CJS.",
+  "在项目中安装 npm 包，或使用命令行批量压缩图片。": "Install the npm package in your project or use the CLI to compress images in batches.",
   "复制": "Copy",
   "已复制": "Copied",
   "# 优化单张图片": "# Optimize a single image",
@@ -143,9 +149,6 @@
       .replace(/原始 ([\d.]+ KiB)/g, 'Original $1')
       .replace(/数据读取失败（HTTP (\d+)）/g, 'Failed to load data (HTTP $1)')
       .replace(/benchmark 中的 (.+) 无效/g, 'Invalid benchmark value: $1')
-      .replace(/(.+)：Node 输出比原始输入减少 /g, '$1: Node output is smaller than the original by ')
-      .replace(/；体积比 Rust ([大小]) ([\d.]+)%，(总耗时|耗时)为 Rust 的 ([\d.]+)×。/g,
-        (_, direction, size, time, ratio) => `; output is ${size}% ${direction === '大' ? 'larger' : 'smaller'} than Rust, and ${time === '总耗时' ? 'total time' : 'time'} is ${ratio}× Rust's.`)
       .replace(/每张图片无预热测量 (\d+) 次，剔除耗时最低的一次，平均其余 (\d+) 次。/g, '$1 runs per image without warmup; the fastest run is discarded and the remaining $2 runs are averaged. ')
       .replace(/每张图片预热 (\d+) 次，正式测量 (\d+) 次，取其中最快的一次。/g, '$1 warmup runs and $2 measured runs per image; the fastest measured run is used. ')
       .replace(/启动时间另以 1×1 PNG 压缩 (\d+) 次，取最快值。/g, 'Startup time is measured separately with $1 runs compressing a 1×1 PNG; the fastest run is used.')

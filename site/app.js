@@ -104,9 +104,11 @@ function formatBytes(n) {
 }
 
 function setStatus(html) {
+  const output = $('output');
   els.status.innerHTML = html;
   els.status.style.display = '';
   els.results.hidden = true;
+  output.scrollIntoView({ block: 'nearest', behavior: 'instant' });
 }
 
 function clearObjectUrls() {
@@ -252,7 +254,6 @@ window.addEventListener('drop', (e) => {
   const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
   if (file) {
     handleFile(file);
-    document.getElementById('demo').scrollIntoView({ behavior: 'smooth' });
   }
 });
 
@@ -282,7 +283,8 @@ els.reset.addEventListener('click', () => {
   clearObjectUrls();
   els.imgOriginal.removeAttribute('src');
   els.imgOptimized.removeAttribute('src');
-  setStatus('<p class="placeholder">选一张图片，继续轻装上路。</p>');
+  setStatus('<p class="placeholder">等待选择图片</p><p class="muted">压缩后可预览和下载。</p>');
+  els.dropzone.focus();
   els.fileInput.click();
 });
 
@@ -308,8 +310,6 @@ document.querySelectorAll('.copy').forEach((btn) =>
     }
   }),
 );
-
-// Keep the designed empty state until a file is selected.
 
 // Deep-link a sample, e.g. /?sample=shapes.png — handy for sharing and testing.
 const requestedSample = new URLSearchParams(location.search).get('sample');

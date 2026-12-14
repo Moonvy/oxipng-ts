@@ -954,9 +954,11 @@ function formatBytes(n) {
   return `${value.toFixed(digits)} ${units[i]}`;
 }
 function setStatus(html) {
+  const output = $("output");
   els.status.innerHTML = html;
   els.status.style.display = "";
   els.results.hidden = true;
+  output.scrollIntoView({ block: "nearest", behavior: "instant" });
 }
 function clearObjectUrls() {
   if (els.imgOriginal.src) URL.revokeObjectURL(els.imgOriginal.src);
@@ -1081,7 +1083,6 @@ window.addEventListener("drop", (e) => {
   const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
   if (file) {
     handleFile(file);
-    document.getElementById("demo").scrollIntoView({ behavior: "smooth" });
   }
 });
 document.addEventListener("paste", (e) => {
@@ -1107,7 +1108,8 @@ els.reset.addEventListener("click", () => {
   clearObjectUrls();
   els.imgOriginal.removeAttribute("src");
   els.imgOptimized.removeAttribute("src");
-  setStatus('<p class="placeholder">\u9009\u4E00\u5F20\u56FE\u7247\uFF0C\u7EE7\u7EED\u8F7B\u88C5\u4E0A\u8DEF\u3002</p>');
+  setStatus('<p class="placeholder">\u7B49\u5F85\u9009\u62E9\u56FE\u7247</p><p class="muted">\u538B\u7F29\u540E\u53EF\u9884\u89C8\u548C\u4E0B\u8F7D\u3002</p>');
+  els.dropzone.focus();
   els.fileInput.click();
 });
 els.status.addEventListener("click", (event) => {

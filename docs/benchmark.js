@@ -17,7 +17,15 @@ function element(tag, className, text) {
   return node;
 }
 
+const toggle = $('raceToggle');
+toggle.addEventListener('click', () => {
+  running = !running;
+  setRunning();
+});
+
 function setRunning() {
+  toggle.setAttribute('aria-label', running ? '暂停动画' : '播放动画');
+  toggle.classList.toggle('paused', !running);
   panel.classList.toggle('is-running', running && inView && !document.hidden);
 }
 
@@ -25,16 +33,13 @@ function selected() {
   return data.rows.find(row => row.id === $('benchmarkFile').value) ?? data.all;
 }
 
-function renderRace(row) {
+function renderRace(row, metrics) {
   trackObserver?.disconnect();
-  const metrics = raceMetrics(row.engines);
-  const slowestMs = Math.max(...metrics.map(engine => engine.ms));
   const fragment = document.createDocumentFragment();
   for (const engine of metrics) {
     const lane = element('div', 'race-lane');
     lane.style.setProperty('--engine-color', engine.color);
     lane.style.setProperty('--duration', `${engine.durationMs}ms`);
-    lane.style.setProperty('--time-width', `${engine.ms / slowestMs * 100}%`);
     const heading = element('div', 'lane-heading');
     const name = element('span', 'lane-name');
     name.append(
@@ -59,7 +64,7 @@ function renderRace(row) {
   lanes.replaceChildren(fragment);
   const updateTravel = () => {
     for (const track of lanes.querySelectorAll('.race-track')) {
-      track.style.setProperty('--travel', `${Math.max(0, track.clientWidth - 42)}px`);
+      track.style.setProperty('--travel', `${Math.max(0, track.clientWidth - 30)}px`);
     }
   };
   updateTravel();
@@ -157,21 +162,24 @@ function renderStartupChart(startups) {
   );
 }
 
+function renderHero(row) {
+  const metrics = raceMetrics(row.engines);
+  renderRace(row, metrics);
+  const rust = metrics.find(engine => engine.id === 'rust');
+  const speeds = metrics.filter(engine => engine.id !== 'rust').map(engine => {
+    const item = document.createElement('div');
+    const percent = 100 * rust.ms / engine.ms;
+    item.append(element('dt', '', engine.label), element('dd', '', `${percent.toFixed(1)}%`));
+    item.title = `Rust ${formatSeconds(rust.ms)} / ${engine.label} ${formatSeconds(engine.ms)}`;
+    return item;
+  });
+  $('heroSpeeds').replaceChildren(...speeds);
+}
+
 function renderSelection() {
   const row = selected();
-  renderRace(row);
   renderChart($('timeChart'), row, 'time');
   renderChart($('sizeChart'), row, 'size');
-  const node = row.engines.find(engine => engine.id === 'node');
-  const rust = row.engines.find(engine => engine.id === 'rust');
-  const extra = (node.bytes / rust.bytes - 1) * 100;
-  const ratio = node.ms / rust.ms;
-  const insight = $('benchmarkInsight');
-  const copy = element('p');
-  copy.append(document.createTextNode(`${row.name}：Node 输出比原始输入减少 `),
-    element('strong', '', `${((1 - node.bytes / row.inputBytes) * 100).toFixed(1)}%`),
-    document.createTextNode(`；体积比 Rust ${extra >= 0 ? '大' : '小'} ${Math.abs(extra).toFixed(2)}%，${row.id === 'all' ? '总耗时' : '耗时'}为 Rust 的 ${ratio.toFixed(2)}×。`));
-  insight.replaceChildren(element('span', 'insight-icon', '↗'), copy);
 }
 
 function renderData(next) {
@@ -186,14 +194,6 @@ function renderData(next) {
   }
   select.value = data.rows.find(row => row.name === oldSelection)?.id ?? 'all';
   select.disabled = false;
-  const node = data.all.engines.find(engine => engine.id === 'node');
-  const rust = data.all.engines.find(engine => engine.id === 'rust');
-  const sizeDifference = (node.bytes / rust.bytes - 1) * 100;
-  const timeRatio = node.ms / rust.ms;
-  $('heroTimeRatio').textContent = `${timeRatio.toFixed(2)}×`;
-  $('heroTimeRatio').title = `${data.all.name}：Node.js ${formatSeconds(node.ms)} / Rust oxipng ${formatSeconds(rust.ms)}`;
-  $('heroSizeDifference').textContent = `${sizeDifference > 0 ? '+' : ''}${sizeDifference.toFixed(2)}%`;
-  $('heroSizeDifference').title = `${data.all.name}：Node.js ${node.bytes.toLocaleString(window.siteI18n.language === 'en' ? 'en-US' : 'zh-CN')} 字节 / Rust oxipng ${rust.bytes.toLocaleString(window.siteI18n.language === 'en' ? 'en-US' : 'zh-CN')} 字节`;
   const env = data.environment;
   $('benchmarkContext').textContent = `${env.cpu} / ${env.platform}${env.arch ? ` ${env.arch}` : ''} · ${env.node ? `Node ${env.node} · ` : ''}${data.rows.length} PNG · -o ${data.options.opt}`;
   const date = new Intl.DateTimeFormat(window.siteI18n.language === 'en' ? 'en-US' : 'zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(data.generatedAt));
@@ -207,6 +207,7 @@ function renderData(next) {
     : '启动时间来自旧版 --version 测量。';
   $('benchmarkMethod').textContent = `${data.versions.rust}；TypeScript 构建：${builds}。${imageTiming}全部样本的耗时为各图片单文件结果之和，计入进程启动；单张图片显示实际耗时，均使用 -o ${data.options.opt} 预设。${startupMethod}`;
   renderStartupChart(data.startups);
+  renderHero(data.all);
   renderSelection();
 }
 
