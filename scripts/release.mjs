@@ -178,7 +178,8 @@ try {
     }
 
     if (existingRelease.status !== 0) {
-      run('gh', ['release', 'create', tag, '--draft', '--target', 'HEAD', '--title', `${packageJson.name} ${tag}`, '--generate-notes']);
+      // GitHub Releases API 的 target_commitish 不接受字面量 "HEAD"，需传入完整 commit SHA
+      run('gh', ['release', 'create', tag, '--draft', '--target', localHead, '--title', `${packageJson.name} ${tag}`, '--generate-notes']);
     }
     run('gh', ['release', 'upload', tag, archive, checksum, '--clobber']);
     if (!alreadyPublished) run('npm', ['publish', npmTarball, '--access', 'public', '--registry', registry, '--cache', npmCache]);
