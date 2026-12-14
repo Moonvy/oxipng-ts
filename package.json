@@ -1,16 +1,24 @@
 {
   "name": "oxipng-ts",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "A lossless PNG/APNG compression optimizer written in TypeScript, runnable in the browser and Node.js",
-  "type": "module",
+  "keywords": [
+    "apng",
+    "compression",
+    "image",
+    "lossless",
+    "optimizer",
+    "png"
+  ],
   "license": "MIT",
-  "sideEffects": false,
-  "engines": {
-    "node": ">=20"
-  },
   "bin": {
     "oxipng-ts": "./dist/js/cli.js"
   },
+  "files": [
+    "dist/js"
+  ],
+  "type": "module",
+  "sideEffects": false,
   "main": "./dist/js/index.cjs",
   "module": "./dist/js/index.js",
   "types": "./dist/js/index.d.ts",
@@ -27,9 +35,6 @@
     },
     "./package.json": "./package.json"
   },
-  "files": [
-    "dist/js"
-  ],
   "scripts": {
     "build:ts": "rslib build && node scripts/postbuild.mjs",
     "build:wasm": "node scripts/build-wasm.mjs",
@@ -67,12 +72,7 @@
     "upng-js": "2.1.0",
     "vitest": "^5.0.3"
   },
-  "keywords": [
-    "png",
-    "apng",
-    "compression",
-    "optimizer",
-    "lossless",
-    "image"
-  ]
+  "engines": {
+    "node": ">=20"
+  }
 }
