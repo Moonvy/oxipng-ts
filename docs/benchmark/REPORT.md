@@ -1,12 +1,12 @@
 # oxipng-ts benchmark
 
-Generated: 2026-12-13T14:31:47.012Z
+Generated: 2026-12-14T03:59:54.043Z
 
-- Rust: **oxipng 10.2.1** (`oxipng`, startup ≈ 7.6 ms)
-- Node: **oxipng-ts 0.1.1** (`/usr/local/bin/node /Users/yarna/Project/MoonvyAll/packages/media/oxipng-ts/dist/js/cli.js`, startup ≈ 51.8 ms)
-- Porffor: **oxipng-ts 0.1.1** (`/Users/yarna/Project/MoonvyAll/packages/media/oxipng-ts/dist/bin/oxipng-ts-porffor`, startup ≈ 5.1 ms; compiler alpha 27 (09fd45a 2026-11-28), mode: native (AOT JS/TS -> C -> cc))
-- ScriptC: **oxipng-ts 0.1.1** (`/Users/yarna/Project/MoonvyAll/packages/media/oxipng-ts/dist/bin/oxipng-ts-scriptc`, startup ≈ 4.3 ms; compiler 0.5.2, mode: static (LLVM, no JavaScript engine))
-- tsn: **oxipng-ts 0.1.1** (`/Users/yarna/Project/MoonvyAll/packages/media/oxipng-ts/dist/bin/oxipng-ts-tsn`, startup ≈ 6.2 ms; compiler tsn 0.1.0, mode: native (AOT TypeScript -> C -> clang))
+- Rust: **oxipng 10.2.1** (`oxipng`, startup ≈ 5.2 ms)
+- Node: **oxipng-ts 0.1.1** (`/usr/local/bin/node /Users/yarna/Project/MoonvyAll/packages/media/oxipng-ts/dist/js/cli.js`, startup ≈ 46.1 ms)
+- Porffor: **oxipng-ts 0.1.1** (`/Users/yarna/Project/MoonvyAll/packages/media/oxipng-ts/dist/bin/oxipng-ts-porffor`, startup ≈ 4.0 ms; compiler alpha 27 (09fd45a 2026-11-28), mode: native (AOT JS/TS -> C -> cc))
+- ScriptC: **oxipng-ts 0.1.1** (`/Users/yarna/Project/MoonvyAll/packages/media/oxipng-ts/dist/bin/oxipng-ts-scriptc`, startup ≈ 3.8 ms; compiler 0.5.2, mode: static (LLVM, no JavaScript engine))
+- tsn: **oxipng-ts 0.1.1** (`/Users/yarna/Project/MoonvyAll/packages/media/oxipng-ts/dist/bin/oxipng-ts-tsn`, startup ≈ 5.4 ms; compiler tsn 0.3.2, mode: native (AOT TypeScript -> C -> clang))
 - Host: darwin/arm64, Apple M3 Pro, Node v26.11.1
 - Options: `-o 2` applied identically to all 5 tools
 - Timing: 3 fresh processes per image, no warmup; discard the fastest run and average the remaining 2, with startup included
@@ -34,25 +34,25 @@ Ratios compare summed elapsed time across all images; lower is faster.
 
 | File | Rust | Node | Porffor | ScriptC | tsn | Node / Rust | Porffor / Node | ScriptC / Node | tsn / Node |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Anime.png | 643.2 ms | 860.7 ms | 3005.4 ms | 1086.5 ms | 2552.8 ms | 1.34× | 3.49× | 1.26× | 2.97× |
-| Game.png | 987.6 ms | 1242.6 ms | 4656.9 ms | 1644.1 ms | 4086.2 ms | 1.26× | 3.75× | 1.32× | 3.29× |
-| Icon0.png | 762.6 ms | 1039.2 ms | 4779.0 ms | 1797.7 ms | 3947.9 ms | 1.36× | 4.60× | 1.73× | 3.80× |
-| Icon1.png | 646.7 ms | 1196.7 ms | 4174.7 ms | 1375.8 ms | 3487.7 ms | 1.85× | 3.49× | 1.15× | 2.91× |
-| Icon2.png | 866.1 ms | 1111.6 ms | 4698.9 ms | 1727.1 ms | 4004.9 ms | 1.28× | 4.23× | 1.55× | 3.60× |
-| Web.png | 959.2 ms | 1660.9 ms | 8092.6 ms | 2369.3 ms | 9049.0 ms | 1.73× | 4.87× | 1.43× | 5.45× |
-| icon-samll.png | 17.2 ms | 86.2 ms | 59.6 ms | 24.6 ms | 54.3 ms | 5.00× | 0.69× | 0.29× | 0.63× |
-| icon-small2.png | 143.7 ms | 294.3 ms | 961.4 ms | 297.0 ms | 933.0 ms | 2.05× | 3.27× | 1.01× | 3.17× |
-| **Total** | 5026.3 ms | 7492.4 ms | 30428.5 ms | 10322.0 ms | 28115.7 ms | 1.49× | 4.06× | 1.38× | 3.75× |
+| Anime.png | 688.0 ms | 1060.6 ms | 3526.1 ms | 1394.9 ms | 826.7 ms | 1.54× | 3.32× | 1.32× | 0.78× |
+| Game.png | 986.9 ms | 1420.2 ms | 5658.4 ms | 2120.7 ms | 1347.3 ms | 1.44× | 3.98× | 1.49× | 0.95× |
+| Icon0.png | 883.3 ms | 1271.5 ms | 5336.8 ms | 1774.6 ms | 1204.9 ms | 1.44× | 4.20× | 1.40× | 0.95× |
+| Icon1.png | 806.1 ms | 1139.8 ms | 4892.5 ms | 1625.9 ms | 936.8 ms | 1.41× | 4.29× | 1.43× | 0.82× |
+| Icon2.png | 1000.3 ms | 1287.7 ms | 5239.9 ms | 1951.6 ms | 1064.0 ms | 1.29× | 4.07× | 1.52× | 0.83× |
+| Web.png | 1071.4 ms | 1929.4 ms | 9136.4 ms | 2646.4 ms | 1925.1 ms | 1.80× | 4.74× | 1.37× | 1.00× |
+| icon-samll.png | 17.6 ms | 106.4 ms | 64.8 ms | 25.4 ms | 22.8 ms | 6.04× | 0.61× | 0.24× | 0.21× |
+| icon-small2.png | 154.0 ms | 347.5 ms | 1053.0 ms | 340.5 ms | 204.9 ms | 2.26× | 3.03× | 0.98× | 0.59× |
+| **Total** | 5607.6 ms | 8563.0 ms | 34907.9 ms | 11880.0 ms | 7532.6 ms | 1.53× | 4.08× | 1.39× | 0.88× |
 
 ## Summary
 
 - **Output size:** Node output is 103.66% of Rust (+175034 bytes).
 - **Porffor parity:** all 8 outputs are byte-for-byte identical to Node, checked outside the timed region; the benchmark fails on a mismatch.
-- **Porffor time:** 30428.5 ms, **4.06×** Node and **6.05×** Rust.
+- **Porffor time:** 34907.9 ms, **4.08×** Node and **6.23×** Rust.
 - **ScriptC parity:** all 8 outputs are byte-for-byte identical to Node, checked outside the timed region; the benchmark fails on a mismatch.
-- **ScriptC time:** 10322.0 ms, **1.38×** Node and **2.05×** Rust.
+- **ScriptC time:** 11880.0 ms, **1.39×** Node and **2.12×** Rust.
 - **tsn parity:** all 8 outputs are byte-for-byte identical to Node, checked outside the timed region; the benchmark fails on a mismatch.
-- **tsn time:** 28115.7 ms, **3.75×** Node and **5.59×** Rust.
+- **tsn time:** 7532.6 ms, **0.88×** Node and **1.34×** Rust.
 
 ## Caveats
 
