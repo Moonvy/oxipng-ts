@@ -406,7 +406,7 @@ function outFileToJsonString(input: InFile, output: OutFile): string {
 }
 
 // Keep in step with package.json; test/node-cli.test.ts checks that they match.
-const PACKAGE_VERSION = '0.1.1';
+const PACKAGE_VERSION = '0.2.0';
 
 const HELP_TEXT = `oxipng-ts ${PACKAGE_VERSION}
 

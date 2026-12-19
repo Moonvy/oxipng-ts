@@ -54,11 +54,11 @@ function renderRace(row, metrics) {
       }
       name.append(version);
     }
-    heading.append(name, element('small', '', `${formatSeconds(engine.ms)} · ${engine.rate.toFixed(2)}× 速率`));
+    heading.append(name, element('small', '', formatSeconds(engine.ms)));
     const track = element('div', 'race-track');
     track.setAttribute('aria-hidden', 'true');
     track.append(element('span', 'race-ball'));
-    lane.append(heading, track);
+    lane.append(heading, track, element('strong', 'lane-rate', `${engine.rate.toFixed(2)}×`));
     fragment.append(lane);
   }
   lanes.replaceChildren(fragment);

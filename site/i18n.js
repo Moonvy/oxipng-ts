@@ -136,7 +136,7 @@
   "启动时间来自旧版 --version 测量。": "Startup time comes from legacy --version measurements."
 };
   translations['oxipng-ts — PNG 无损压缩'] = 'oxipng-ts — Lossless PNG compression';
-  translations['TypeScript PNG / APNG 优化器，支持本地压缩，提供 Rust、Node.js、Porffor、ScriptC 和 tsn 的 benchmark 对比。'] = 'A TypeScript PNG / APNG optimizer with local compression and benchmarks comparing Rust, Node.js, Porffor, ScriptC, and tsn.';
+  translations['TypeScript PNG / APNG 优化器，支持本地压缩，提供 Rust、Node.js、Porffor、ScriptC、tsn 和 Bun AOT 的 benchmark 对比。'] = 'A TypeScript PNG / APNG optimizer with local compression and benchmarks comparing Rust, Node.js, Porffor, ScriptC, tsn, and Bun AOT.';
   const storageKey = 'oxipng-ts-language';
   let saved;
   try { saved = localStorage.getItem(storageKey); } catch {}

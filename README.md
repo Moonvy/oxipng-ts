@@ -4,7 +4,8 @@ A lossless PNG/APNG optimizer ported from Rust
 [oxipng](https://github.com/oxipng/oxipng) to pure TypeScript. Runs in browsers
 and Node.js, with a CLI and optional AOT native builds using
 [tsn](https://tsn.build/), [ScriptC](https://scriptc.dev/),
-[Porffor](https://porffor.dev/), and [Perry](https://www.perryts.com/).
+[Porffor](https://porffor.dev/), [Perry](https://www.perryts.com/), and
+[Bun AOT](https://bun.sh/) (`bun build --compile --aot`, Bun 1.5+).
 
 The compression core has zero runtime dependencies, no WASM, and no native
 addons.
@@ -63,17 +64,18 @@ TypeScript).
 ## Benchmark
 
 8 sample PNGs (`6.71 MB` total), preset `-o 2`, Apple M3 Pro (`darwin/arm64`),
-Node `v26.11.1`, fresh process per file including startup and I/O. All
+Node `v26.15.1`, fresh process per file including startup and I/O. All
 TypeScript targets produce **byte-identical** outputs (`4,954,985 B`, `+3.66%`
 vs Rust `libdeflate`).
 
 | Target | Version | Startup | Total time | vs Node |
 | --- | --- | ---: | ---: | ---: |
-| Rust `oxipng` | `10.2.1` | `5.5 ms` | `5,207.5 ms` | `0.64×` |
-| **tsn** | `0.3.2` | `4.6 ms` | `6,469.2 ms` | `0.79×` |
-| Node.js | `v26.11.1` | `40.7 ms` | `8,141.6 ms` | `1.00×` |
-| ScriptC | `0.5.2` | `2.8 ms` | `10,298.4 ms` | `1.26×` |
-| Porffor | `alpha 27` | `3.7 ms` | `29,918.7 ms` | `3.67×` |
+| Rust `oxipng` | `10.2.1` | `6.3 ms` | `5,442.4 ms` | `0.66×` |
+| **tsn** | `0.5.3` | `5.5 ms` | `5,894.4 ms` | `0.72×` |
+| Node.js | `v26.15.1` | `48.2 ms` | `8,197.0 ms` | `1.00×` |
+| Bun AOT | `1.5.0` | `15.2 ms` | `8,900.5 ms` | `1.09×` |
+| ScriptC | `0.6.0` | `4.0 ms` | `12,232.4 ms` | `1.49×` |
+| Porffor | `alpha 28` | `4.8 ms` | `31,060.6 ms` | `3.79×` |
 
 > Rust `oxipng` uses C `libdeflate` with multi-threading enabled; all
 > TypeScript targets run the built-in DEFLATE engine synchronously on one
@@ -110,10 +112,11 @@ standalone executables with zero runtime dependencies. A C compiler (`cc` or
 
 | Target | Prerequisite | Output |
 | --- | --- | --- |
-| [tsn](https://tsn.build/) | `tsn` `0.3.2` (`~/.local/bin/tsn` or PATH) | `dist/bin/oxipng-ts-tsn` |
-| [ScriptC](https://scriptc.dev/) | Node.js 24+, `@scriptc/compiler@0.5.2` | `dist/bin/oxipng-ts-scriptc` |
-| [Porffor](https://porffor.dev/) | [alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27), `porf` on PATH | `dist/bin/oxipng-ts-porffor` |
+| [tsn](https://tsn.build/) | `tsn` `0.5.3` (`~/.local/bin/tsn` or PATH) | `dist/bin/oxipng-ts-tsn` |
+| [ScriptC](https://scriptc.dev/) | Node.js 24+, `@scriptc/compiler@0.6.0` | `dist/bin/oxipng-ts-scriptc` |
+| [Porffor](https://porffor.dev/) | [alpha 28](https://github.com/CanadaHonk/porffor/releases/tag/alpha-28), `porf` on PATH | `dist/bin/oxipng-ts-porffor` |
 | [Perry](https://www.perryts.com/) | `bun add --global @perryts/perry` | `dist/bin/oxipng-perry` |
+| [Bun AOT](https://bun.sh/) | Bun `1.5+` (`bun build --compile --aot`) | `dist/bin/oxipng-ts-bun` |
 
 ```sh
 npm run build:bin                    # build all available targets
@@ -126,7 +129,7 @@ npm run test:scriptc
 ```
 
 Compiler binaries outside `PATH` can be specified via `TSN_BIN`, `PORFFOR_BIN`,
-`SCRIPTC_BIN`, or `PERRY_BIN`. Set `<TARGET>_KEEP_BUILD=1` to retain
+`SCRIPTC_BIN`, `PERRY_BIN`, or `BUN_BIN`. Set `<TARGET>_KEEP_BUILD=1` to retain
 intermediate build artifacts.
 
 ## Compression
@@ -153,7 +156,7 @@ Optimization remains lossless unless explicitly lossy options (such as
 
 Use Node.js 20+ for the library, or **Node.js 24+** to build the ScriptC
 target. Node.js is the reference runtime: day-to-day development and `npm test`
-only require Node. Native targets (`tsn`, ScriptC, Porffor, Perry) and Rust
+only require Node. Native targets (`tsn`, ScriptC, Porffor, Perry, Bun AOT) and Rust
 WASM checks are opt-in.
 
 ```sh

@@ -23,7 +23,8 @@ if (flags.has('--help')) {
 
 Builds the JavaScript package, verifies that npm only contains dist/js, publishes
 the npm tarball, then attaches a platform-specific archive of existing dist/bin
-contents and a checksum to the matching GitHub release.
+contents (excluding the benchmark-only Bun AOT build) and a checksum to the
+matching GitHub release.
 
 --dry-run     Build and inspect artifacts without publishing
 --skip-build  Reuse existing dist/js and dist/bin outputs
@@ -91,6 +92,9 @@ if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(packageJson.version)) {
 
 const tag = `v${packageJson.version}`;
 const binDir = join(root, 'dist', 'bin');
+// Bun AOT 产物内嵌完整 Bun 运行时（约 54 MB），只用于 benchmark，不随 GitHub Release 分发
+const RELEASE_EXCLUDED_PREFIX = 'oxipng-ts-bun';
+const releasable = path => !basename(path).startsWith(RELEASE_EXCLUDED_PREFIX);
 const jsDir = join(root, 'dist', 'js');
 const releaseDir = join(root, 'dist', 'release');
 const tempDir = await mkdtemp(join(tmpdir(), 'oxipng-ts-release-'));
@@ -103,7 +107,7 @@ try {
   for (const required of ['cli.js', 'index.js', 'index.cjs', 'node.js', 'node.cjs']) {
     await access(join(jsDir, required));
   }
-  const binFiles = await listFiles(binDir);
+  const binFiles = (await listFiles(binDir)).filter(releasable);
   if (!binFiles.length) throw new Error('dist/bin is empty; build native binaries before creating a release.');
   let executableFound = false;
   for (const path of binFiles) {
@@ -126,7 +130,7 @@ try {
   const archive = join(releaseDir, `${assetBase}.tar.gz`);
   const checksum = join(releaseDir, `${assetBase}.tar.gz.sha256`);
   await rm(archive, { force: true });
-  run('tar', ['-czf', archive, '-C', binDir, '.']);
+  run('tar', ['-czf', archive, `--exclude=${RELEASE_EXCLUDED_PREFIX}*`, '-C', binDir, '.']);
   await writeFile(checksum, `${await sha256(archive)}  ${basename(archive)}\n`);
 
   console.log(`\nVerified npm package: ${packed[0].filename}`);

@@ -110,7 +110,8 @@ try {
   const entry = join(work, 'src', 'tsn-cli.ts');
   writeFileSync(entry, "import { run } from './cli-main.ts';\n\nprocess.exit(run(process.argv.slice(2)));\n");
 
-  const buildArgs = ['build', entry, '-o', pending];
+  // tsn 0.5 起默认使用 Forge 后端（面向快速开发构建），--release 才走 C 后端并由 clang 优化，与 benchmark 口径一致
+  const buildArgs = ['build', '--release', entry, '-o', pending];
   // macOS arm64 的 Mach-O chained fixups 会截断 tsn 静态对象全局初始化里的 64 位 NaN-boxing 高位偏移，需禁用 fixup chains
   if (process.platform === 'darwin') {
     buildArgs.push('--cc-flag', '-Wl,-no_fixup_chains');

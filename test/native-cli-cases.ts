@@ -36,7 +36,8 @@ export function nativeCliSuite(label: string, filename: string) {
       expect(help.stdout.toString()).toContain('Usage: oxipng-ts');
       const version = native(['-V']);
       expect(version.status).toBe(0);
-      expect(version.stdout.toString()).toBe('oxipng-ts 0.1.0\n');
+      const packageVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+      expect(version.stdout.toString()).toBe(`oxipng-ts ${packageVersion}\n`);
     });
 
     it.each([

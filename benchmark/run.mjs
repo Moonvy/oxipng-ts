@@ -56,6 +56,7 @@ const optionalEngines = process.argv.includes('--minimal') ? [] : [
   ['porffor', 'Porffor', 'oxipng-ts-porffor', 'OXIPNG_TS_PORFFOR_BIN'],
   ['scriptc', 'ScriptC', 'oxipng-ts-scriptc', 'OXIPNG_TS_SCRIPTC_BIN'],
   ['tsn', 'tsn', 'oxipng-ts-tsn', 'OXIPNG_TS_TSN_BIN'],
+  ['bun', 'Bun AOT', 'oxipng-ts-bun', 'OXIPNG_TS_BUN_BIN'],
 ];
 for (const [id, label, filename, override] of optionalEngines) {
   const bin = process.env[override] || join(binDir, executable(filename));

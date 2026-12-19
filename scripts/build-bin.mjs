@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const available = ['porffor', 'scriptc', 'perry', 'tsn'];
+const available = ['porffor', 'scriptc', 'perry', 'tsn', 'bun'];
 const requested = [...new Set(process.argv.slice(2))];
 const explicit = requested.length > 0;
 const unknown = requested.filter(target => !available.includes(target));
@@ -24,6 +24,14 @@ function unavailable(target) {
     try { import.meta.resolve('@scriptc/compiler'); }
     catch { return 'ScriptC is not installed; run npm ci'; }
     return null;
+  }
+  if (target === 'bun') {
+    const compiler = process.env.BUN_BIN || 'bun';
+    const result = spawnSync(compiler, ['--version'], { encoding: 'utf8', timeout: 10_000 });
+    if (result.status !== 0) return `${compiler} is unavailable (${result.error?.message || result.stderr.trim() || `exit ${result.status}, signal ${result.signal}`}); install Bun 1.5+ or set BUN_BIN`;
+    // --aot 需要 Bun 1.5+
+    const [major, minor] = result.stdout.trim().split('.').map(Number);
+    return major > 1 || (major === 1 && minor >= 5) ? null : `Bun ${result.stdout.trim()} has no --aot; Bun 1.5+ is required`;
   }
   if (target === 'tsn') {
     const localBin = join(homedir(), '.local', 'bin', 'tsn');
@@ -45,7 +53,7 @@ const targets = [];
 for (const target of explicit ? requested : available) {
   const reason = unavailable(target);
   if (!reason) { targets.push(target); continue; }
-  const configured = target === 'porffor' ? process.env.PORFFOR_BIN : target === 'perry' ? process.env.PERRY_BIN : target === 'tsn' ? process.env.TSN_BIN : null;
+  const configured = target === 'porffor' ? process.env.PORFFOR_BIN : target === 'perry' ? process.env.PERRY_BIN : target === 'tsn' ? process.env.TSN_BIN : target === 'bun' ? process.env.BUN_BIN : null;
   if (explicit || configured) {
     console.error(`build:bin: ${target}: ${reason}`);
     process.exit(1);

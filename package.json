@@ -62,7 +62,7 @@
     "@jridgewell/trace-mapping": "0.3.31",
     "@microsoft/api-extractor": "7.59.4",
     "@rslib/core": "^1.0.3",
-    "@scriptc/compiler": "0.5.2",
+    "@scriptc/compiler": "0.6.0",
     "@types/node": "^22.10.0",
     "@types/pngjs": "6.0.5",
     "esbuild": "0.28.2",

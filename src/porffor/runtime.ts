@@ -8,10 +8,15 @@ declare const Porffor: {
 
 // Porffor.c refers to local names directly. Keep this file outside the bundler so
 // it cannot rename or discard variables referenced only by these C blocks.
+// Porffor alpha 28 的 C 后端会给 JS 局部变量和参数统一加 v_ 前缀，并将整数初值的
+// 局部变量特化为 i32，因此 64 位缓冲区指针改用文件级 static 指针传递，防止截断。
 Porffor.c`
 #include <errno.h>
 #include <limits.h>
 #include <sys/time.h>
+
+static u8 *oxipng_read_buf = NULL;
+static char *oxipng_list_buf = NULL;
 
 static char *oxipng_cstr(jsval value) {
   u32 ptr = (u32)value.val;
@@ -47,7 +52,7 @@ function pfDecodeUtf8(bytes: string): string {
 
 function pfArguments(): string[] {
   let pfCount = 0;
-  Porffor.c`pfCount = porf_argc;`;
+  Porffor.c`v_pfCount = porf_argc;`;
   const args: string[] = [];
   for (let i = 1; i < pfCount; i++) args.push(pfArgument(i));
   return args;
@@ -55,30 +60,29 @@ function pfArguments(): string[] {
 
 function pfArgument(pfArgIndex: number): string {
   let pfArgLength = 0;
-  Porffor.c`pfArgLength = strlen(porf_argv[(i32)pfArgIndex.val]);`;
+  Porffor.c`v_pfArgLength = (i32)strlen(porf_argv[(i32)v_pfArgIndex.val]);`;
   const pfArgOut = Porffor.malloc(pfArgLength + 6);
   Porffor.c`
-  u32 p = (u32)pfArgOut.val;
-  *(i32*)(MEM + p) = (i32)pfArgLength;
-  memcpy(MEM + p + 4, porf_argv[(i32)pfArgIndex.val], (size_t)pfArgLength);
-  MEM[p + 4 + (i32)pfArgLength] = 0;
+  u32 p = (u32)v_pfArgOut.val;
+  *(i32*)(MEM + p) = v_pfArgLength;
+  memcpy(MEM + p + 4, porf_argv[(i32)v_pfArgIndex.val], (size_t)v_pfArgLength);
+  MEM[p + 4 + v_pfArgLength] = 0;
   `;
   return pfDecodeUtf8(Porffor.as<string>(pfArgOut, Porffor.TYPES.bytestring));
 }
 
 function pfExit(pfExitCode: number): void {
-  Porffor.c`exit((int)pfExitCode.val);`;
+  Porffor.c`exit((int)v_pfExitCode.val);`;
 }
 
 function pfReadFileSync(pfInput: string | number): Uint8Array {
   let pfReadLength = -1;
-  let pfReadBuffer = 0;
   Porffor.c`
   {
     char *path = NULL;
     FILE *file;
-    if (porf_jv_type(pfInput) == 1 && pfInput.val == 0) file = stdin;
-    else { path = oxipng_cstr(pfInput); file = fopen(path, "rb"); }
+    if (porf_jv_type(v_pfInput) == 1 && v_pfInput.val == 0) file = stdin;
+    else { path = oxipng_cstr(v_pfInput); file = fopen(path, "rb"); }
     if (file) {
       size_t used = 0, capacity = 8192;
       u8 *data = malloc(capacity);
@@ -93,7 +97,7 @@ function pfReadFileSync(pfInput: string | number): Uint8Array {
         if (!next) { free(data); data = NULL; break; }
         data = next;
       }
-      if (data) { pfReadLength = (f64)used; pfReadBuffer = (f64)(uintptr_t)data; }
+      if (data) { v_pfReadLength = (i32)used; oxipng_read_buf = data; }
       if (file != stdin) fclose(file);
     }
     free(path);
@@ -103,10 +107,11 @@ function pfReadFileSync(pfInput: string | number): Uint8Array {
   const pfReadOut = new Uint8Array(pfReadLength);
   Porffor.c`
   {
-    u32 p = (u32)pfReadOut.val;
+    u32 p = (u32)v_pfReadOut.val;
     u32 data = *(u32*)(MEM + p + 4);
-    memcpy(MEM + data + 4, (void*)(uintptr_t)pfReadBuffer, (size_t)pfReadLength);
-    free((void*)(uintptr_t)pfReadBuffer);
+    memcpy(MEM + data + 4, oxipng_read_buf, (size_t)v_pfReadLength);
+    free(oxipng_read_buf);
+    oxipng_read_buf = NULL;
   }
   `;
   return pfReadOut;
@@ -118,24 +123,24 @@ function pfWriteFileSync(pfOutput: string | number, pfData: string | Uint8Array)
   {
     char *path = NULL;
     FILE *file;
-    int owned = porf_jv_type(pfOutput) != 1;
-    if (owned) { path = oxipng_cstr(pfOutput); file = fopen(path, "wb"); }
-    else file = pfOutput.val == 2 ? stderr : stdout;
-    if (!file) pfWriteStatus = 1;
+    int owned = porf_jv_type(v_pfOutput) != 1;
+    if (owned) { path = oxipng_cstr(v_pfOutput); file = fopen(path, "wb"); }
+    else file = v_pfOutput.val == 2 ? stderr : stdout;
+    if (!file) v_pfWriteStatus = 1;
     else {
-      u32 p = (u32)pfData.val;
-      i32 type = porf_jv_type(pfData);
+      u32 p = (u32)v_pfData.val;
+      i32 type = porf_jv_type(v_pfData);
       if (type == 67 || type == 195) {
-        char *text = oxipng_cstr(pfData);
+        char *text = oxipng_cstr(v_pfData);
         size_t len = strlen(text);
-        if (fwrite(text, 1, len, file) != len) pfWriteStatus = 1;
+        if (fwrite(text, 1, len, file) != len) v_pfWriteStatus = 1;
         free(text);
       } else {
         i32 len = *(i32*)(MEM + p);
         u32 data = *(u32*)(MEM + p + 4);
-        if (fwrite(MEM + data + 4, 1, (size_t)len, file) != (size_t)len) pfWriteStatus = 1;
+        if (fwrite(MEM + data + 4, 1, (size_t)len, file) != (size_t)len) v_pfWriteStatus = 1;
       }
-      if (owned ? fclose(file) != 0 : fflush(file) != 0) pfWriteStatus = 1;
+      if (owned ? fclose(file) != 0 : fflush(file) != 0) v_pfWriteStatus = 1;
     }
     free(path);
   }
@@ -147,22 +152,23 @@ function pfStatSync(pfStatPath: string) {
   let pfStatStatus = -1;
   let pfIsDirectory = 0;
   let pfMode = 0;
-  let pfAtime = 0;
-  let pfMtime = 0;
+  // 非整数初值防止 Porffor alpha 28 将其收窄为 i32，避免毫秒级 Unix 时间戳溢出
+  let pfAtime = 0.5;
+  let pfMtime = 0.5;
   Porffor.c`
   {
-    char *path = oxipng_cstr(pfStatPath);
+    char *path = oxipng_cstr(v_pfStatPath);
     struct stat st;
-    pfStatStatus = stat(path, &st);
-    if (pfStatStatus == 0) {
-      pfIsDirectory = S_ISDIR(st.st_mode);
-      pfMode = st.st_mode;
+    v_pfStatStatus = stat(path, &st);
+    if (v_pfStatStatus == 0) {
+      v_pfIsDirectory = S_ISDIR(st.st_mode);
+      v_pfMode = (i32)st.st_mode;
 #ifdef __APPLE__
-      pfAtime = st.st_atimespec.tv_sec * 1000.0 + st.st_atimespec.tv_nsec / 1e6;
-      pfMtime = st.st_mtimespec.tv_sec * 1000.0 + st.st_mtimespec.tv_nsec / 1e6;
+      v_pfAtime = st.st_atimespec.tv_sec * 1000.0 + st.st_atimespec.tv_nsec / 1e6;
+      v_pfMtime = st.st_mtimespec.tv_sec * 1000.0 + st.st_mtimespec.tv_nsec / 1e6;
 #else
-      pfAtime = st.st_atim.tv_sec * 1000.0 + st.st_atim.tv_nsec / 1e6;
-      pfMtime = st.st_mtim.tv_sec * 1000.0 + st.st_mtim.tv_nsec / 1e6;
+      v_pfAtime = st.st_atim.tv_sec * 1000.0 + st.st_atim.tv_nsec / 1e6;
+      v_pfMtime = st.st_mtim.tv_sec * 1000.0 + st.st_mtim.tv_nsec / 1e6;
 #endif
     }
     free(path);
@@ -191,9 +197,9 @@ function pfMkdirOne(pfDirPath: string): void {
   let pfDirStatus = 0;
   Porffor.c`
   {
-    char *path = oxipng_cstr(pfDirPath);
+    char *path = oxipng_cstr(v_pfDirPath);
     struct stat st;
-    if (mkdir(path, 0777) != 0 && !(errno == EEXIST && stat(path, &st) == 0 && S_ISDIR(st.st_mode))) pfDirStatus = 1;
+    if (mkdir(path, 0777) != 0 && !(errno == EEXIST && stat(path, &st) == 0 && S_ISDIR(st.st_mode))) v_pfDirStatus = 1;
     free(path);
   }
   `;
@@ -202,10 +208,9 @@ function pfMkdirOne(pfDirPath: string): void {
 
 function pfReaddirSync(pfListPath: string): string[] {
   let pfListLength = -1;
-  let pfListBuffer = 0;
   Porffor.c`
   {
-    char *path = oxipng_cstr(pfListPath);
+    char *path = oxipng_cstr(v_pfListPath);
     DIR *dir = opendir(path);
     free(path);
     if (dir) {
@@ -227,7 +232,7 @@ function pfReaddirSync(pfListPath: string): string[] {
       }
       if (errno && data) { free(data); data = NULL; }
       closedir(dir);
-      if (data) { pfListLength = (f64)used; pfListBuffer = (f64)(uintptr_t)data; }
+      if (data) { v_pfListLength = (i32)used; oxipng_list_buf = data; }
     }
   }
   `;
@@ -235,11 +240,12 @@ function pfReaddirSync(pfListPath: string): string[] {
   const pfListOut = Porffor.malloc(pfListLength + 6);
   Porffor.c`
   {
-    u32 p = (u32)pfListOut.val;
-    *(i32*)(MEM + p) = (i32)pfListLength;
-    memcpy(MEM + p + 4, (void*)(uintptr_t)pfListBuffer, (size_t)pfListLength);
-    MEM[p + 4 + (i32)pfListLength] = 0;
-    free((void*)(uintptr_t)pfListBuffer);
+    u32 p = (u32)v_pfListOut.val;
+    *(i32*)(MEM + p) = v_pfListLength;
+    memcpy(MEM + p + 4, oxipng_list_buf, (size_t)v_pfListLength);
+    MEM[p + 4 + v_pfListLength] = 0;
+    free(oxipng_list_buf);
+    oxipng_list_buf = NULL;
   }
   `;
   const bytes = Porffor.as<string>(pfListOut, Porffor.TYPES.bytestring);
@@ -250,7 +256,7 @@ function pfReaddirSync(pfListPath: string): string[] {
 function pfChmodSync(pfChmodPath: string, pfChmodMode: number): void {
   let pfChmodStatus = 0;
   Porffor.c`
-  { char *path = oxipng_cstr(pfChmodPath); pfChmodStatus = chmod(path, (mode_t)pfChmodMode.val); free(path); }
+  { char *path = oxipng_cstr(v_pfChmodPath); v_pfChmodStatus = chmod(path, (mode_t)v_pfChmodMode.val); free(path); }
   `;
   if (pfChmodStatus !== 0) throw new Error(`Could not chmod ${pfChmodPath}`);
 }
@@ -263,13 +269,13 @@ function pfSetTimes(pfTimesPath: string, pfAtimeMs: number, pfMtimeMs: number): 
   let pfTimesStatus = 0;
   Porffor.c`
   {
-    char *path = oxipng_cstr(pfTimesPath);
+    char *path = oxipng_cstr(v_pfTimesPath);
     struct timeval times[2];
-    times[0].tv_sec = (time_t)(pfAtimeMs.val / 1000);
-    times[0].tv_usec = (suseconds_t)((pfAtimeMs.val - times[0].tv_sec * 1000.0) * 1000);
-    times[1].tv_sec = (time_t)(pfMtimeMs.val / 1000);
-    times[1].tv_usec = (suseconds_t)((pfMtimeMs.val - times[1].tv_sec * 1000.0) * 1000);
-    pfTimesStatus = utimes(path, times);
+    times[0].tv_sec = (time_t)(v_pfAtimeMs.val / 1000);
+    times[0].tv_usec = (suseconds_t)((v_pfAtimeMs.val - times[0].tv_sec * 1000.0) * 1000);
+    times[1].tv_sec = (time_t)(v_pfMtimeMs.val / 1000);
+    times[1].tv_usec = (suseconds_t)((v_pfMtimeMs.val - times[1].tv_sec * 1000.0) * 1000);
+    v_pfTimesStatus = utimes(path, times);
     free(path);
   }
   `;
@@ -357,12 +363,13 @@ function pfMatchingBytes(diff: number): number {
  */
 function pfCoreGetUint32LE(pfView: DataView, pfOffset: number): number {
   if (pfOffset < 0 || pfOffset + 4 > pfView.byteLength) throw new RangeError('DataView bounds');
-  let pfWord = 0;
+  // 非整数初值防止 Porffor alpha 28 将其收窄为 i32，确保 0xffffffff 等无符号 32 位值不变成负数
+  let pfWord = 0.5;
   Porffor.c`
-  u32 view_ptr = (u32)pfView.val;
+  u32 view_ptr = (u32)v_pfView.val;
   u32 data_ptr = *(u32*)(MEM + view_ptr + 4);
-  const u8 *bytes = (const u8*)(MEM + data_ptr + 4 + (u32)pfOffset.val);
-  pfWord = (f64)((u32)bytes[0] | ((u32)bytes[1] << 8) | ((u32)bytes[2] << 16) | ((u32)bytes[3] << 24));
+  const u8 *bytes = (const u8*)(MEM + data_ptr + 4 + (u32)v_pfOffset.val);
+  v_pfWord = (f64)((u32)bytes[0] | ((u32)bytes[1] << 8) | ((u32)bytes[2] << 16) | ((u32)bytes[3] << 24));
   `;
   return pfWord;
 }

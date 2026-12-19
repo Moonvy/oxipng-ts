@@ -32,6 +32,7 @@ describe('website benchmark data', () => {
       [report.totals.porfforBytes, report.totals.porfforMs],
       [report.totals.scriptcBytes, report.totals.scriptcMs],
       ...(report.tsn ? [[report.totals.tsnBytes, report.totals.tsnMs]] : []),
+      ...(report.bun ? [[report.totals.bunBytes, report.totals.bunMs]] : []),
     ];
     data.all.engines.forEach((engine, index) => {
       expect(engine.bytes).toBe(expected[index][0]);
@@ -74,10 +75,11 @@ describe('website benchmark data', () => {
     const byId = Object.fromEntries(normalizeBenchmark(report).all.engines.map(engine => [engine.id, engine]));
     expect(byId.rust.runtimeVersion).toBe('v10.2.1');
     expect(byId.node.runtimeVersion).toBe(report.environment.node);
-    expect(byId.tsn.runtimeVersion).toBe('v0.3.2');
-    expect(byId.scriptc.runtimeVersion).toBe('v0.5.2');
-    expect(byId.porffor.runtimeVersion).toBe('alpha 27');
+    expect(byId.tsn.runtimeVersion).toBe('v0.5.3');
+    expect(byId.scriptc.runtimeVersion).toBe('v0.6.0');
+    expect(byId.porffor.runtimeVersion).toBe('alpha 28');
     expect(byId.porffor.runtimeVersionFull).toBe(report.porffor.build.version);
+    if (report.bun) expect(byId.bun.runtimeVersion).toBe(`v${report.bun.build.version}`);
   });
 
   it.each([0, -1, NaN, Infinity])('rejects invalid timing %s instead of animating fabricated data', ms => {

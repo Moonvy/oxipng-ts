@@ -5,6 +5,7 @@ export const ENGINES = [
   { id: 'porffor', label: 'Porffor', color: '#b69bd2', sizeKey: 'porfforSize', timeKey: 'porfforMs' },
   { id: 'scriptc', label: 'ScriptC', color: '#8ebac6', sizeKey: 'scriptcSize', timeKey: 'scriptcMs' },
   { id: 'tsn', label: 'tsn', color: '#dfb463', sizeKey: 'tsnSize', timeKey: 'tsnMs' },
+  { id: 'bun', label: 'Bun AOT', color: '#e7a3b8', sizeKey: 'bunSize', timeKey: 'bunMs' },
 ];
 
 function number(value, label, minimum = 0) {
@@ -19,7 +20,7 @@ function formatRuntimeVersion(raw) {
   if (typeof raw !== 'string') return '';
   const cleaned = raw
     .trim()
-    .replace(/^(?:oxipng|node(?:\.js)?|porffor|scriptc|tsn)\s+/i, '')
+    .replace(/^(?:oxipng|node(?:\.js)?|porffor|scriptc|tsn|bun)\s+/i, '')
     .replace(/\s*\([^)]*\)\s*$/, '')
     .trim();
   if (!cleaned) return '';
@@ -51,6 +52,7 @@ export function normalizeBenchmark(report) {
     porffor: report.porffor?.build?.version ?? '',
     scriptc: report.scriptc?.build?.version ?? '',
     tsn: report.tsn?.build?.version ?? '',
+    bun: report.bun?.build?.version ?? '',
   };
   const enginesWithVersion = activeEngines.map(engine => {
     const full = typeof rawRuntimeVersions[engine.id] === 'string' ? rawRuntimeVersions[engine.id].trim() : '';
@@ -84,6 +86,7 @@ export function normalizeBenchmark(report) {
     porffor: report.porffor?.startupMs ?? report.totals?.porfforStartupMs,
     scriptc: report.scriptc?.startupMs ?? report.totals?.scriptcStartupMs,
     tsn: report.tsn?.startupMs ?? report.totals?.tsnStartupMs,
+    bun: report.bun?.startupMs ?? report.totals?.bunStartupMs,
   };
   const startups = enginesWithVersion.map(engine => {
     const value = startupValues[engine.id];
@@ -106,6 +109,7 @@ export function normalizeBenchmark(report) {
       porffor: report.porffor?.version ?? 'Porffor',
       scriptc: report.scriptc?.version ?? 'ScriptC',
       tsn: report.tsn?.version ?? 'tsn',
+      bun: report.bun?.version ?? 'Bun AOT',
     },
     matchingTs: report.rows.every(row => activeEngines.filter(engine => !['rust', 'node'].includes(engine.id))
       .every(engine => row[`${engine.id}MatchesTs`] === true)),
