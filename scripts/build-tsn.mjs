@@ -68,13 +68,29 @@ function parseArgs(config: { args: string[]; options: Record<string, TsnOption>;
 }
 `.trim();
 
+// tsn 0.5.3 在 macOS 上把 'w' 译成 Linux 的 open 常量（0x241）：0x200 在 macOS 是 O_CREAT 而非 O_TRUNC，
+// 因此覆盖更长的旧文件时会残留尾部。写入后按实际长度裁剪；只在文件确实更长时裁剪，避免对 /dev/null 等设备报错
+const TRUNCATE_AFTER_WRITE = `writeFileSync(outputPath, optimizedOutput);
+      if (statSync(outputPath).size > optimizedOutput.length) truncateSync(outputPath, optimizedOutput.length);`;
+
+// 每个文件需要的源码替换，锚点必须恰好出现一次，防止 src/ 改动后适配静默失效
+const SOURCE_ADAPTERS = {
+  'cli-main.ts': [["import { parseArgs } from 'node:util';", PARSE_ARGS_POLYFILL]],
+  'node.ts': [
+    ['  statSync,\n', '  statSync,\n  truncateSync,\n'],
+    ['writeFileSync(outputPath, optimizedOutput);', TRUNCATE_AFTER_WRITE],
+  ],
+};
+
 function tsnCompatibleSource(relative, source) {
-  if (relative !== 'cli-main.ts') return source;
-  const anchor = "import { parseArgs } from 'node:util';";
-  if (!source.includes(anchor)) {
-    throw new Error('cli-main.ts parseArgs import anchor changed; review the tsn adapter.');
+  for (const [anchor, replacement] of SOURCE_ADAPTERS[relative] ?? []) {
+    if (source.split(anchor).length !== 2) {
+      throw new Error(`${relative} anchor changed (${JSON.stringify(anchor)}); review the tsn adapter.`);
+    }
+    // 用函数形式返回替换内容，避免其中的 $ 被当作替换模式
+    source = source.replace(anchor, () => replacement);
   }
-  return source.replace(anchor, PARSE_ARGS_POLYFILL);
+  return source;
 }
 
 // 复制 src/ 到临时构建目录并剔除其他原生编译器的专用适配目录
@@ -140,6 +156,7 @@ try {
     adapters: [
       'node:util parseArgs polyfill',
       'direct CLI entrypoint',
+      'truncate after writeFileSync',
       ...(process.platform === 'darwin' ? ['darwin -Wl,-no_fixup_chains linker flag'] : []),
     ],
     bytes: statSync(output).size,

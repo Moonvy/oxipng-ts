@@ -96,6 +96,24 @@ export function nativeCliSuite(label: string, filename: string) {
       expect(new Uint8Array(readFileSync(join(outputDir, '图片\n.png')))).toEqual(bytes);
     });
 
+    // 覆盖更长的旧文件时必须截断，否则新 PNG 之后会残留旧内容
+    it.each(['in place', '--out'])('leaves no stale bytes when overwriting a larger file (%s)', mode => {
+      const dir = tempDir();
+      const input = join(dir, 'in.png');
+      const bytes = readFixture('rgba_16_should_be_rgba_8.png');
+      const expected = optimizeFromMemory(bytes, parseCliArgs(['-o', '2', '--quiet']).opts);
+      expect(expected.length).toBeLessThan(bytes.length);
+      writeFileSync(input, bytes);
+      const output = mode === '--out' ? join(dir, 'out.png') : input;
+      if (mode === '--out') writeFileSync(output, new Uint8Array(bytes.length + 4096).fill(0xa5));
+      const result = native(['-o', '2', '--quiet', '--json', ...(mode === '--out' ? ['--out', output] : []), input]);
+      expect(result.stderr.toString()).toBe('');
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout.toString()).results[0]).toMatchObject({ status: 'success', outsize: expected.length });
+      expect(statSync(output).size).toBe(expected.length);
+      expect(readFileSync(output).equals(Buffer.from(expected)), 'native output must match TypeScript bytes').toBe(true);
+    });
+
     it('preserves permissions and timestamps', () => {
       const dir = tempDir();
       const input = join(dir, 'in.png');
