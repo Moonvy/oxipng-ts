@@ -33,6 +33,22 @@ export function paethPredictor(a: number, b: number, c: number): number {
 }
 
 /**
+ * Same result as {@link paethPredictor} for byte inputs, selecting with sign
+ * masks: the choice is unpredictable on image data, so branches mispredict.
+ */
+function paethBranchless(a: number, b: number, c: number): number {
+  const x = b - c;
+  const y = a - c;
+  const pa = Math.abs(x);
+  const pb = Math.abs(y);
+  const useB = (pb - pa) >> 31;
+  const nearest = a ^ ((a ^ b) & useB);
+  const distance = pa ^ ((pa ^ pb) & useB);
+  const useC = (Math.abs(x + y) - distance) >> 31;
+  return nearest ^ ((nearest ^ c) & useC);
+}
+
+/**
  * Apply `filter` to `data`, writing the filter byte followed by the filtered
  * bytes into `out`. `alphaBytes` enables transparent-pixel optimisation.
  *
@@ -83,10 +99,7 @@ export function filterLine(
         const a = data[i - bpp];
         const b = prevLine[i];
         const c = prevLine[i - bpp];
-        const pa = Math.abs(b - c);
-        const pb = Math.abs(a - c);
-        const pc = Math.abs(a + b - 2 * c);
-        buf[p++] = data[i] - (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+        buf[p++] = data[i] - paethBranchless(a, b, c);
       }
       break;
     }
@@ -177,10 +190,7 @@ export function filterLineMinSum(
         const a = data[i - bpp];
         const b = prevLine[i];
         const c = prevLine[i - bpp];
-        const pa = Math.abs(b - c);
-        const pb = Math.abs(a - c);
-        const pc = Math.abs(a + b - 2 * c);
-        const value = data[i] - (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+        const value = data[i] - paethBranchless(a, b, c);
         buf[p++] = value;
         size += Math.abs((value << 24) >> 24);
         if (size >= bestSize) return size;
@@ -304,10 +314,7 @@ export function unfilterLine(
         const a = buf[offset + i - bpp];
         const b = prevLine[i];
         const c = prevLine[i - bpp];
-        const pa = Math.abs(b - c);
-        const pb = Math.abs(a - c);
-        const pc = Math.abs(a + b - 2 * c);
-        buf[p++] = data[i] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+        buf[p++] = data[i] + paethBranchless(a, b, c);
       }
       break;
     }

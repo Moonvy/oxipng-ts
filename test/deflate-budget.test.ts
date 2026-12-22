@@ -44,11 +44,11 @@ describe('default optimal-parser budget', () => {
   });
 
   it('preserves the baseline PNG streams for gradients and reduced low-colour shapes', () => {
-    // Recorded before reducing the match-interior insertion budget. Shapes
+    // 引入跨块代价模型后重新录制（此前为 24141 和 3966 字节）。Shapes
     // become indexed data with several common bytes, rather than just zeros.
     for (const [name, hash] of [
-      ['gradient.png', 'b513f32f5158757c8fb5d957f5cfac8e5e66973fa2a38025549f17532a9c83b4'],
-      ['shapes.png', '2fc0f819fd3da75c7f560b6be4baa18e2d5eb9b770b33f7faca9092652f50445'],
+      ['gradient.png', 'eaa3e843cad154d4338117c09016bd55c7f623385fe7b50181a5e22020060997'],
+      ['shapes.png', 'c5026a34ff09a0c0a6b0f1ffcdb667062bf958c0a4f2608169c48cecd99b5cc9'],
     ]) {
       const input = readFileSync(new URL(`../docs/samples/${name}`, import.meta.url));
       const output = optimizeFromMemory(input, Options.fromPreset(2));
@@ -92,6 +92,25 @@ describe('default optimal-parser budget', () => {
         expect(() => deflaterDeflate(deflater, data, output.length - 1)).toThrow();
         expect(backing).toEqual(original);
       }
+    }
+  });
+
+  it('大数据流混合高低压缩率内容时保持无损且试压体积精确', () => {
+    // 超过 512 KiB 才会抽样决定提前结束长度；两种内容占比不同，分别
+    // 走到较短和较长的分支，并让长短匹配跨块交替出现。
+    for (const noisyShare of [1, 9]) {
+      const data = new Uint8Array(700001);
+      let state = 91823;
+      for (let i = 0; i < data.length; i++) {
+        state ^= state << 13; state ^= state >>> 17; state ^= state << 5;
+        data[i] = Math.floor(i / 40000) % 10 < noisyShare ? (state >>> 24) & 63 : (i % 97) >> 3;
+      }
+      for (let p = 40000; p + 400 < data.length; p += 9973) data.copyWithin(p, p - 32768, p - 32768 + 60 + (p % 300));
+      const deflater = libdeflater(11, true);
+      const output = deflaterDeflate(deflater, data);
+      expect(inflateSync(output).equals(data)).toBe(true);
+      expect(deflaterDeflateSize(deflater, data)).toBe(output.length);
+      expect(deflaterDeflate(deflater, data)).toEqual(output);
     }
   });
 

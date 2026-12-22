@@ -5,7 +5,62 @@ uses the four unchanged PNGs in `benchmark/sample`; the second adds nine files.
 The original baseline is revision
 `65775627960607f97d3251d6926ec8c10244c2da`.
 
-## Latest phase: speed without output changes
+## Latest phase: carried cost models and sampled filter selection
+
+Measured on 2026-12-21, Apple M3 Pro, macOS arm64, Node v26.12.1. The baseline
+is revision `7963681`. The corpus is the 17-file extended set; `-o 2` uses three
+measured runs, the others one, each with one warmup per file, alternating
+baseline/current API calls. Every output passes the independent losslessness
+and determinism checks. Other applications were running, so times are accurate
+to a few percent only. `-o 5` and `-o 6` were not measured; `-o 0` does not use
+the changed parser or filter selection.
+
+| Preset | Before | After | Size change | Time change | Samples only: size / time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `-o 1` | 5,476,711 B | 5,370,490 B | -1.94% | -13.7% | -1.91% / -14.9% |
+| `-o 2` | 5,495,595 B | 5,298,003 B | -3.60% | -22.9% | -3.64% / -28.3% |
+| `-o 3` | 5,354,976 B | 5,288,117 B | -1.25% | -8.0% | -1.16% / -8.2% |
+| `-o 4` | 5,287,594 B | 5,237,186 B | -0.95% | -12.4% | -0.97% / -12.9% |
+
+On the eight samples at `-o 2`, the total is 4,774,453 B, against 4,779,951 B
+recorded for Rust oxipng 10.2.1 in [REPORT.md](REPORT.md) (previously 3.66%
+larger). Rust was not rerun, and REPORT.md itself still describes the baseline.
+
+- **Cost model start.** Levels 10-12 seed each block with the statistics of the
+  previous block instead of a greedy parse, so one pass does the work of
+  several. The first block starts from its byte histogram and generic match
+  costs: a greedy parse always takes the longest match, which biases the model
+  towards far distances. Blocks under 16 KiB still try the greedy parse.
+- **Cost precision.** Path costs use 1/8 bit rather than whole bits, computed
+  with integer arithmetic so that all runtimes agree. Costs are at least one
+  bit, the shortest Huffman code; without that floor, highly compressible
+  streams grew up to 2.4 times.
+- **Search budget.** Interior skipping starts at 64 bytes at levels 10/11, and
+  passes drop to two (three at level 12). The default preset also searches to
+  depth 32 and stops at 64-byte matches, but only for streams whose sampled
+  level-1 size is at least one bit per byte. That stop length must stay fixed
+  within a stream because the tree is only ordered up to it.
+- **Filter selection.** For large 8-bit truecolor images, the default preset
+  compares filters on eight row bands (about 1/8 of the rows) and then filters
+  and compresses the full image once. It picked the same filter as full trials
+  on seven of eight samples; the other cost 1,656 B at the old encoder.
+- **Unchanged output.** Tree descent takes the branch direction from the
+  mismatching word, and Paeth prediction is branchless.
+
+Not every file improves: at `-o 4`, `shapes.png` grows by 38 B (1.14%) and
+`icon-samll.png` by 8 B. The APNG fixture takes 37 ms instead of 10 ms at
+`-o 2`, because the baseline could not beat the input and returned it as is,
+while all 19 extra frames are now recompressed.
+
+Tried and not merged: 256 KiB blocks (larger output together with the carried
+model), a 16-bit hash (no size gain), and one pass for all blocks below half a
+bit per byte (2.4% faster, 0.28% larger).
+
+Validation: 519 Node tests and 1,025 random streams at levels 10-12 decoded with
+Node zlib. Fingerprints of levels 10-12 were re-recorded. Native targets were
+not built.
+
+## Earlier phase: speed without output changes
 
 Measured on 2026-11-10, Apple M3 Pro, macOS arm64, Node v26.12.1, on the
 eight PNGs in `benchmark/sample`. The baseline for this phase is revision
@@ -95,7 +150,7 @@ were not built or run in this phase.
 
 The baseline for this phase is revision
 `d32ce7dde7bd95c1f7adbd7a0fbffd386dea28b0`, immediately before this change.
-Its times predate the latest phase above. The sections below this phase retain the historical first/second-phase results;
+Its times predate the two phases above. The sections below this phase retain the historical first/second-phase results;
 their references to "current" refer to that earlier implementation.
 
 Both presets use three measured runs and one warmup per file, alternating

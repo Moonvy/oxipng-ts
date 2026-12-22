@@ -54,11 +54,11 @@ describe('wide-prefix matching and cost-based parsing', () => {
       data.copyWithin(pos, pos - 700, pos - 700 + len);
       data[pos + len] ^= 255;
     }
-    // Reference streams from before range minima and convergence stopping.
+    // 引入跨块代价模型后重新录制的参考流，体积均小于此前的编码器。
     for (const [level, hash] of [
-      [10, '43c0363700fcd95671d74518495e02861ea9531ad9d04974bef4147ccd132a8a'],
-      [11, '0b3dec72230ad2519e64cfdcd39f38fc65a69a97d91d8453d8bd1df7ee88f2f4'],
-      [12, '80205c3f7ad1809fcf07b7e1a042460e8fc046caf8d17d171c3b32d4d0acf86e'],
+      [10, '3c58faa668135cf5e10f86554dd1ca6734231d9472e3d4ef04a76258e4aecaa3'],
+      [11, '3c58faa668135cf5e10f86554dd1ca6734231d9472e3d4ef04a76258e4aecaa3'],
+      [12, '35332e8a2d94c229d14b3e16327778afb9c6003473ff8e0f4bae1ddb3a9576bc'],
     ] as const) {
       const output = deflateRaw(data, level);
       expect(createHash('sha256').update(output).digest('hex')).toBe(hash);
@@ -75,12 +75,11 @@ describe('wide-prefix matching and cost-based parsing', () => {
       data.fill(0, pos - 300, pos + 300);
       data[pos] = 255;
     }
-    // Golden hashes from the encoder before splitting tree insertion and
-    // path computation. They cover ties and tree ordering as well as pixels.
+    // 引入跨块代价模型后重新录制；覆盖同价选择和二叉树顺序。
     for (const [level, hash] of [
-      [10, '54b943f1d452875b0c89019a7a4c3f352c9aa19e0590f35179c4ec16a5bafb3e'],
-      [11, 'd5d2b78bcf8b894890be31f6ed3dd3f47f2ef89cad45a707896598b06850ce73'],
-      [12, '8e6b6026589d35674abcdde1fa27d8cdfb9ef7cfb7275241d3ad8d40cedeb7e9'],
+      [10, 'ed22cc874cb0106e7703829b616b4b9a238dd575d40f42a94692d0dda35eed77'],
+      [11, '777c39ae02f52e451418cc8e3839dbe5523c2a8824563b5f3b9ceb963643f666'],
+      [12, '6f3517adf0ae6f92ddffc39a42ad60075cb258fc82981d96ca9727e63d6f47e3'],
     ] as const) {
       const output = deflateRaw(data, level);
       expect(createHash('sha256').update(output).digest('hex')).toBe(hash);

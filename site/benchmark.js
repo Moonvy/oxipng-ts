@@ -166,10 +166,16 @@ function renderHero(row) {
   const metrics = raceMetrics(row.engines);
   renderRace(row, metrics);
   const rust = metrics.find(engine => engine.id === 'rust');
+  // 为每个构建目标绑定与左侧对比面板一致的引擎色点，方便快速对应
   const speeds = metrics.filter(engine => engine.id !== 'rust').map(engine => {
     const item = document.createElement('div');
+    item.style.setProperty('--engine-color', engine.color);
     const percent = 100 * rust.ms / engine.ms;
-    item.append(element('dt', '', engine.label), element('dd', '', `${percent.toFixed(1)}%`));
+    const label = element('dt');
+    const dot = element('i', 'summary-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    label.append(dot, document.createTextNode(engine.label));
+    item.append(label, element('dd', '', `${percent.toFixed(1)}%`));
     item.title = `Rust ${formatSeconds(rust.ms)} / ${engine.label} ${formatSeconds(engine.ms)}`;
     return item;
   });

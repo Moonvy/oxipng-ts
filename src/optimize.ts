@@ -1,7 +1,7 @@
 import { channelsPerPixel, hasAlpha, colorTypeEquals, colorTypeToString, type BitDepth, type ColorType } from './colors.ts';
 import { Deadline } from './deadline.ts';
 import { deflaterDeflate, deflaterEquals, libdeflater, type Deflater } from './deflate/index.ts';
-import { Evaluator, type Candidate } from './evaluate.ts';
+import { Evaluator, pickFilterBySample, type Candidate } from './evaluate.ts';
 import { PngError } from './error.ts';
 import { NONE, Bigrams, filterStrategyToString, type FilterStrategy } from './filters/strategies.ts';
 import { makeIccp, postprocessChunks, preprocessChunks, stripKeep, type Chunk, type IhdrData } from './headers.ts';
@@ -87,13 +87,19 @@ export function optimizeRaw(
   // Keep the reduction model and cached scores consistent. Spend less on
   // filter selection for the default preset only when no reduction trials
   // were needed and the 8-bit truecolor input is not already highly compressed.
-  const cheapEvaluation = opts.fastEvaluation && evalResult === null &&
+  const defaultTruecolor = opts.fastEvaluation && evalResult === null &&
     opts.deflater.kind === 'libdeflater' && opts.deflater.compression === 11 &&
     opts.filters.length === 4 && image.ihdr.bitDepth === 8 && !image.ihdr.interlaced &&
     newImage.ihdr.bitDepth === 8 &&
     (newImage.ihdr.colorType.kind === 'rgb' || newImage.ihdr.colorType.kind === 'rgba') &&
-    newImage.data.length >= 65536 && maxSize !== undefined && maxSize * 8 >= newImage.data.length;
+    newImage.data.length >= 65536 && maxSize !== undefined;
+  const cheapEvaluation = defaultTruecolor && maxSize! * 8 >= newImage.data.length;
   const trialDeflater = cheapEvaluation ? libdeflater(2) : evalDeflater;
+  // 大图先用抽样行带选定唯一的滤镜，后续只需过滤并压缩一次整图。
+  // 高压缩率的输入仍用较强的试压级别，因为低级别在这类数据上区分度不足。
+  const sampledFilter = defaultTruecolor && opts.idatRecoding
+    ? pickFilterBySample(newImage, opts.filters, trialDeflater, opts.optimizeAlpha, deadline)
+    : null;
 
   const reductionOccurred =
     !colorTypeEquals(newImage.ihdr.colorType, image.ihdr.colorType) ||
@@ -107,7 +113,13 @@ export function optimizeRaw(
   let result: Candidate | null;
   let deflater: Deflater;
   if (opts.idatRecoding || reductionOccurred) {
-    result = performTrials(newImage, opts, deadline, maxSize, evalResult, evalFilters, trialDeflater);
+    let trialOpts = opts;
+    if (sampledFilter !== null) {
+      logTrace(`Sampled filter: ${filterStrategyToString(sampledFilter)}`);
+      trialOpts = opts.clone();
+      trialOpts.filters = [sampledFilter];
+    }
+    result = performTrials(newImage, trialOpts, deadline, maxSize, evalResult, evalFilters, trialDeflater);
     if (result === null) return null;
     deflater = opts.deflater;
   } else {
