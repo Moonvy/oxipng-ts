@@ -1012,6 +1012,7 @@ const seqSym = new Int32Array(512);
 const seqVal = new Int32Array(512);
 const seqCnt = new Int32Array(512);
 const treeChildren = new Int32Array(2 * WINDOW);
+const TREE_MASK = 2 * WINDOW - 1;
 const lcpMemo = new Int32Array(2 * WINDOW);
 const matchStarts = new Uint32Array(OPT_BLOCK_SIZE + 1);
 const matchCache = new Uint32Array(8 * OPT_BLOCK_SIZE);
@@ -1027,6 +1028,13 @@ const previousLiteralCosts = new Uint8Array(286);
 const previousDistanceCosts = new Uint8Array(30);
 const trialLiteralCosts = new Uint8Array(286);
 const trialDistanceCosts = new Uint8Array(30);
+const carriedLiteralCosts = new Uint8Array(286);
+const carriedDistanceCosts = new Uint8Array(30);
+const literalFrequencies = new Uint32Array(286);
+const COST_SCALE = 8;
+const UNSEEN_COST = 12 * COST_SCALE;
+const literalStep = new Uint8Array(256);
+const distanceStep = new Uint8Array(30);
 const blockHistogram = new Uint32Array(256);
 const observationHistogram = new Uint32Array(256);
 function hashAt(view, p) {
@@ -1196,21 +1204,29 @@ function collectBlockMatches(data, view, dataLen, start, end, depthLimit, nice, 
                 let closed = false;
                 while(pos - cand <= WINDOW && depth-- > 0){
                     let len = Math.min(leftLength, rightLength);
+                    let less = false;
                     while(len + 4 <= max){
-                        const diff = (0 === len ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
+                        const word = view.getUint32(pos + len, true);
+                        const diff = word ^ view.getUint32(cand + len, true);
                         if (0 !== diff) {
-                            len += 31 - Math.clz32(diff & -diff) >>> 3;
+                            const same = 31 - Math.clz32(diff & -diff) >>> 3;
+                            const mask = 0xff << 8 * same;
+                            less = ((word ^ diff) & mask) >>> 0 < (word & mask) >>> 0;
+                            len += same;
                             break;
                         }
                         len += 4;
                     }
-                    if (len + 4 > max) while(len < max && data[pos + len] === data[cand + len])len++;
+                    if (len + 4 > max) {
+                        while(len < max && data[pos + len] === data[cand + len])len++;
+                        if (len < max) less = data[cand + len] < data[pos + len];
+                    }
                     const usable = Math.min(len, remaining);
                     if (usable > best) {
                         best = usable;
                         matchCache[cacheCount++] = usable << 16 | pos - cand - 1;
                     }
-                    const slot = (cand & WINDOW_MASK) * 2;
+                    const slot = 2 * cand & TREE_MASK;
                     if (pos - cand === WINDOW) break;
                     if (len >= nice || len === max) {
                         treeChildren[left] = treeChildren[slot];
@@ -1218,7 +1234,7 @@ function collectBlockMatches(data, view, dataLen, start, end, depthLimit, nice, 
                         closed = true;
                         break;
                     }
-                    if (data[cand + len] < data[pos + len]) {
+                    if (less) {
                         treeChildren[left] = cand;
                         left = slot + 1;
                         cand = treeChildren[left];
@@ -1271,7 +1287,8 @@ function insertTreeRange(data, view, dataLen, fromPos, toPos, end, depthLimit, n
         let closed = false;
         while(pos - cand <= WINDOW && depth-- > 0){
             let len = Math.min(leftLength, rightLength);
-            const before = (cand - 1 & WINDOW_MASK) * 2;
+            let less = false;
+            const before = 2 * cand - 2 & TREE_MASK;
             if (lcpMemo[before] === key - 1) {
                 let known = lcpMemo[before + 1] - 1;
                 if (known > max) known = max;
@@ -1279,15 +1296,22 @@ function insertTreeRange(data, view, dataLen, fromPos, toPos, end, depthLimit, n
             }
             if (pos - cand === knownDistance && knownLength > len) len = knownLength;
             while(len + 4 <= max){
-                const diff = (0 === len ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
+                const word = view.getUint32(pos + len, true);
+                const diff = word ^ view.getUint32(cand + len, true);
                 if (0 !== diff) {
-                    len += 31 - Math.clz32(diff & -diff) >>> 3;
+                    const same = 31 - Math.clz32(diff & -diff) >>> 3;
+                    const mask = 0xff << 8 * same;
+                    less = ((word ^ diff) & mask) >>> 0 < (word & mask) >>> 0;
+                    len += same;
                     break;
                 }
                 len += 4;
             }
-            if (len + 4 > max) while(len < max && data[pos + len] === data[cand + len])len++;
-            const slot = (cand & WINDOW_MASK) * 2;
+            if (len + 4 > max) {
+                while(len < max && data[pos + len] === data[cand + len])len++;
+                if (len < max) less = data[cand + len] < data[pos + len];
+            }
+            const slot = 2 * cand & TREE_MASK;
             lcpMemo[slot] = key;
             lcpMemo[slot + 1] = len;
             if (pos - cand === WINDOW) break;
@@ -1297,7 +1321,7 @@ function insertTreeRange(data, view, dataLen, fromPos, toPos, end, depthLimit, n
                 closed = true;
                 break;
             }
-            if (data[cand + len] < data[pos + len]) {
+            if (less) {
                 treeChildren[left] = cand;
                 left = slot + 1;
                 cand = treeChildren[left];
@@ -1328,18 +1352,21 @@ function monotoneMatch(i, first, last, best) {
     }
     return 512 * best + length;
 }
-function findOptimalPath(data, start, size, literalCosts, distanceCosts) {
+function findOptimalPath(data, start, size) {
     pathCost[size] = 0;
+    let nextCost = 0;
+    let lastMatch = matchStarts[size];
     for(let i = size - 1; i >= 0; i--){
-        let cost = (literalCosts[data[start + i]] || 12) + pathCost[i + 1];
+        let cost = literalStep[data[start + i]] + nextCost;
         let length = 1;
         let distance = 0;
         let minLength = MIN_MATCH;
-        for(let m = matchStarts[i]; m < matchStarts[i + 1]; m++){
+        const firstMatch = matchStarts[i];
+        for(let m = firstMatch; m < lastMatch; m++){
             const match = matchCache[m];
             const max = Math.min(match >>> 16, size - i);
             const dist = (0xffff & match) + 1;
-            const distanceCost = (distanceCosts[distSym[dist]] || 12) + distExtraCnt[dist];
+            const distanceCost = distanceStep[distSym[dist]];
             let best = cost - distanceCost;
             for(let len = minLength; len <= max; len++){
                 const trial = lengthCosts[len] + pathCost[i + len];
@@ -1352,15 +1379,17 @@ function findOptimalPath(data, start, size, literalCosts, distanceCosts) {
             cost = best + distanceCost;
             minLength = max + 1;
         }
+        lastMatch = firstMatch;
+        nextCost = cost;
         pathCost[i] = cost;
         pathLen[i] = length;
         matchDist[i] = distance;
     }
 }
-function findOptimalPathRanges(data, start, size, literalCosts, distanceCosts) {
+function findOptimalPathRanges(data, start, size) {
     pathCost[size] = 0;
     for(let i = size - 1; i >= 0; i--){
-        let cost = (literalCosts[data[start + i]] || 12) + pathCost[i + 1];
+        let cost = literalStep[data[start + i]] + pathCost[i + 1];
         let length = 1;
         let distance = 0;
         let minLength = MIN_MATCH;
@@ -1368,7 +1397,7 @@ function findOptimalPathRanges(data, start, size, literalCosts, distanceCosts) {
             const match = matchCache[m];
             const max = Math.min(match >>> 16, size - i);
             const dist = (0xffff & match) + 1;
-            const distanceCost = (distanceCosts[distSym[dist]] || 12) + distExtraCnt[dist];
+            const distanceCost = distanceStep[distSym[dist]];
             let best = cost - distanceCost;
             if (max - minLength >= 16 && matchStarts[i + minLength] === matchStarts[i + max]) {
                 const result = monotoneMatch(i, minLength, max, best);
@@ -1393,38 +1422,99 @@ function findOptimalPathRanges(data, start, size, literalCosts, distanceCosts) {
         matchDist[i] = distance;
     }
 }
-function optimalTokens(data, start, end, passes, minImprovement, fastOptimal = false) {
-    const size = end - start;
-    let initialCount = 0;
-    for(let i = 0; i < size;){
-        const first = matchStarts[i];
-        const last = matchStarts[i + 1];
-        const match = last > first ? matchCache[last - 1] : 0;
-        const available = 0 === match ? 0 : Math.min(match >>> 16, size - i);
-        const len = available >= MIN_MATCH ? available : 1;
-        tLen[initialCount] = 1 === len ? data[start + i] : len;
-        tDist[initialCount++] = 1 === len ? 0 : (0xffff & match) + 1;
-        i += len;
+function log2Fixed(value) {
+    const exponent = 31 - Math.clz32(value);
+    let mantissa = exponent > 15 ? value >>> exponent - 15 : value << 15 - exponent;
+    let result = exponent;
+    for(let i = 0; i < 8; i++){
+        mantissa = mantissa * mantissa >>> 15;
+        result *= 2;
+        if (mantissa >= 0x10000) {
+            result++;
+            mantissa >>>= 1;
+        }
     }
-    const useRanges = 32 * initialCount < size;
-    const initialCounter = new SizeCounter(1 / 0);
-    emitBlock(initialCounter, false, data, start, end, initialCount, true);
-    let literalCosts = trialLiteralCosts;
-    let distanceCosts = trialDistanceCosts;
-    let bestSize = initialCounter.bitLength();
-    if (fastOptimal && bestSize >= size) passes = 1;
-    let bestCount = initialCount;
-    bestLenTokens.set(tLen.subarray(0, initialCount));
-    bestDistTokens.set(tDist.subarray(0, initialCount));
+    return result;
+}
+function symbolCosts(freq, out) {
+    let total = 0;
+    for(let i = 0; i < freq.length; i++)total += freq[i];
+    const top = 0 === total ? 0 : log2Fixed(total);
+    for(let i = 0; i < freq.length; i++){
+        const f = freq[i];
+        if (0 === f) {
+            out[i] = 0;
+            continue;
+        }
+        const cost = top - log2Fixed(f) + 16 >> 5;
+        out[i] = cost < COST_SCALE ? COST_SCALE : cost > 15 * COST_SCALE ? 15 * COST_SCALE : cost;
+    }
+}
+function seedCosts() {
+    literalFrequencies.set(blockHistogram);
+    symbolCosts(literalFrequencies, carriedLiteralCosts);
+    for(let i = 0; i < 256; i++){
+        const cost = carriedLiteralCosts[i];
+        if (0 !== cost) carriedLiteralCosts[i] = Math.min(cost + 4, 15 * COST_SCALE);
+    }
+    carriedLiteralCosts.fill(5 * COST_SCALE, 256);
+    carriedDistanceCosts.fill(4.5 * COST_SCALE);
+}
+function hasLongMatches(size) {
+    const limit = size / 32;
+    let count = 0;
+    for(let i = 0; i < size;){
+        const last = matchStarts[i + 1];
+        const len = last > matchStarts[i] ? matchCache[last - 1] >>> 16 : 1;
+        i += len >= MIN_MATCH ? len : 1;
+        if (++count >= limit) return false;
+    }
+    return true;
+}
+function greedyTokens(data, start, size) {
+    let count = 0;
+    for(let i = 0; i < size;){
+        const last = matchStarts[i + 1];
+        const match = last > matchStarts[i] ? matchCache[last - 1] : 0;
+        const len = Math.min(match >>> 16, size - i);
+        if (len >= MIN_MATCH) {
+            tLen[count] = len;
+            tDist[count++] = (0xffff & match) + 1;
+            i += len;
+        } else {
+            tLen[count] = data[start + i];
+            tDist[count++] = 0;
+            i++;
+        }
+    }
+    return count;
+}
+function optimalTokens(data, start, end, passes, minImprovement, firstBlock, fastOptimal = false) {
+    const size = end - start;
+    const useRanges = hasLongMatches(size);
+    let literalCosts = carriedLiteralCosts;
+    let distanceCosts = carriedDistanceCosts;
+    let bestSize = 1 / 0;
+    let bestCount = 0;
+    if (size < MIN_OPT_BLOCK_SIZE) {
+        bestCount = greedyTokens(data, start, size);
+        const counter = new SizeCounter(1 / 0);
+        emitBlock(counter, false, data, start, end, bestCount);
+        bestSize = counter.bitLength();
+        bestLenTokens.set(tLen.subarray(0, bestCount));
+        bestDistTokens.set(tDist.subarray(0, bestCount));
+    }
     for(let pass = 0; pass < passes; pass++){
         previousLiteralCosts.set(literalCosts);
         previousDistanceCosts.set(distanceCosts);
-        for(let len = MIN_MATCH; len <= MAX_MATCH; len++)lengthCosts[len] = (literalCosts[lenSym[len]] || 12) + lenExtraCnt[len];
+        for(let len = MIN_MATCH; len <= MAX_MATCH; len++)lengthCosts[len] = (literalCosts[lenSym[len]] || UNSEEN_COST) + lenExtraCnt[len] * COST_SCALE;
+        for(let s = 0; s < 256; s++)literalStep[s] = literalCosts[s] || UNSEEN_COST;
+        for(let s = 0; s < 30; s++)distanceStep[s] = (distanceCosts[s] || UNSEEN_COST) + DIST_EXTRA[s] * COST_SCALE;
         if (useRanges) {
             lengthCostEnd[MAX_MATCH] = MAX_MATCH;
             for(let len = MAX_MATCH - 1; len >= MIN_MATCH; len--)lengthCostEnd[len] = lengthCosts[len] === lengthCosts[len + 1] ? lengthCostEnd[len + 1] : len;
-            findOptimalPathRanges(data, start, size, literalCosts, distanceCosts);
-        } else findOptimalPath(data, start, size, literalCosts, distanceCosts);
+            findOptimalPathRanges(data, start, size);
+        } else findOptimalPath(data, start, size);
         let count = 0;
         for(let i = 0; i < size;){
             const len = pathLen[i];
@@ -1443,6 +1533,7 @@ function optimalTokens(data, start, end, passes, minImprovement, fastOptimal = f
             bestLenTokens.set(tLen.subarray(0, count));
             bestDistTokens.set(tDist.subarray(0, count));
         }
+        if (fastOptimal && bits >= size && pass >= (firstBlock ? 1 : 0)) break;
         if (pass > 0 && improvement < minImprovement) break;
         let converged = true;
         for(let s = 0; s < 286; s++)if (previousLiteralCosts[s] !== trialLiteralCosts[s]) {
@@ -1459,6 +1550,8 @@ function optimalTokens(data, start, end, passes, minImprovement, fastOptimal = f
         literalCosts = trialLiteralCosts;
         distanceCosts = trialDistanceCosts;
     }
+    carriedLiteralCosts.set(trialLiteralCosts);
+    carriedDistanceCosts.set(trialDistanceCosts);
     tLen.set(bestLenTokens.subarray(0, bestCount));
     tDist.set(bestDistTokens.subarray(0, bestCount));
     return bestCount;
@@ -1482,16 +1575,19 @@ function optimalBlockEnd(data, start) {
     }
     return limit;
 }
-function deflateOptimal(bw, data, view, level, fastOptimal = false) {
+function deflateOptimal(bw, data, view, level, fastOptimal, shortNice) {
+    const budget = fastOptimal && 11 === level;
     const depth = level >= 12 ? 128 : level >= 11 ? 64 : 32;
-    const nice = level >= 12 ? MAX_MATCH : 128;
-    const skipLength = level >= 12 ? 128 : 32;
+    const nice = level >= 12 ? MAX_MATCH : shortNice ? 64 : 128;
+    const skipLength = level >= 12 ? 128 : 64;
+    const passes = level >= 12 || budget ? 3 : 2;
     const dataLen = data.length;
     const baseOffset = deflate_base;
     for(let start = 0; start < dataLen;){
         let end = optimalBlockEnd(data, start);
+        let searchDepth = depth;
         let insertionDepth = depth;
-        if (fastOptimal && 11 === level) {
+        if (budget) {
             let symbols = 0;
             let concentrated = false;
             const size = end - start;
@@ -1503,10 +1599,14 @@ function deflateOptimal(bw, data, view, level, fastOptimal = false) {
                 }
                 if (1024 * count >= size) symbols++;
             }
-            if (!concentrated && symbols > 16) insertionDepth = 24;
+            const ordinary = !concentrated && symbols > 16;
+            if (ordinary || shortNice) searchDepth = 32;
+            if (ordinary) insertionDepth = 24;
+            else if (shortNice) insertionDepth = 32;
         }
-        end = collectBlockMatches(data, view, dataLen, start, end, depth, nice, skipLength, insertionDepth, baseOffset);
-        const count = optimalTokens(data, start, end, level >= 12 ? 4 : 3, level >= 12 ? 1 : level >= 11 ? 16 : 32, fastOptimal && 11 === level);
+        end = collectBlockMatches(data, view, dataLen, start, end, searchDepth, nice, skipLength, insertionDepth, baseOffset);
+        if (0 === start) seedCosts();
+        const count = optimalTokens(data, start, end, passes, level >= 12 ? 1 : level >= 11 ? 16 : 32, 0 === start, budget);
         emitBlock(bw, end === dataLen, data, start, end, count);
         start = end;
     }
@@ -1702,13 +1802,13 @@ function emitBlock(bw, final, data, start, end, count, collectCosts = false) {
     let hlit = 286;
     while(hlit > 257 && 0 === litFreq[hlit - 1])hlit--;
     const litLen = limitedLengths(litFreq, 15);
-    if (collectCosts) trialLiteralCosts.set(litLen);
+    if (collectCosts) symbolCosts(litFreq, trialLiteralCosts);
     makeComplete(litLen.subarray(0, hlit));
     let hdist = 30;
     while(hdist > 1 && 0 === distFreq[hdist - 1])hdist--;
     if (hdist < 2) hdist = 2;
     const distLen = limitedLengths(distFreq, 15);
-    if (collectCosts) trialDistanceCosts.set(distLen);
+    if (collectCosts) symbolCosts(distFreq, trialDistanceCosts);
     makeComplete(distLen.subarray(0, hdist));
     const seqCount = buildCLSequence(hlit, hdist, litLen, distLen);
     clFreq.fill(0);
@@ -1754,6 +1854,18 @@ function emitBlock(bw, final, data, start, end, count, collectCosts = false) {
     }
     writeTokens(bw, buildCodes(litLen), buildCodes(distLen), count);
 }
+const PROBE_STRIPS = 8;
+const PROBE_STRIP_BYTES = 16384;
+const MIN_PROBED_BYTES = 524288;
+function toleratesShortNice(data) {
+    if (data.length < MIN_PROBED_BYTES) return false;
+    let size = 0;
+    for(let i = 0; i < PROBE_STRIPS; i++){
+        const start = Math.floor((data.length - PROBE_STRIP_BYTES) * i / (PROBE_STRIPS - 1));
+        size += deflateRawSize(data.subarray(start, start + PROBE_STRIP_BYTES), 1);
+    }
+    return 8 * size >= PROBE_STRIPS * PROBE_STRIP_BYTES;
+}
 function deflateInto(bw, data, level, fastOptimal = false) {
     const n = data.length;
     const view = n >= 4 ? new DataView(data.buffer, data.byteOffset, n) : null;
@@ -1767,6 +1879,7 @@ function deflateInto(bw, data, level, fastOptimal = false) {
         }
         return;
     }
+    const shortNice = fastOptimal && 11 === level && toleratesShortNice(data);
     const params = LEVELS[level < LEVELS.length ? level : LEVELS.length - 1];
     if (nextBase + n > 0x7fffffff - WINDOW) {
         deflate_head.fill(0);
@@ -1777,7 +1890,7 @@ function deflateInto(bw, data, level, fastOptimal = false) {
     deflate_base = nextBase;
     nextBase += n + WINDOW;
     wideMatches = level >= 7;
-    if (level >= 10 && n >= 4) return void deflateOptimal(bw, data, view, level, fastOptimal);
+    if (level >= 10 && n >= 4) return void deflateOptimal(bw, data, view, level, fastOptimal, shortNice);
     const chain = params.chain;
     const nice = params.nice;
     const lazy = params.lazy;
@@ -2387,6 +2500,17 @@ function paethPredictor(a, b, c) {
     if (pb <= pc) return b;
     return c;
 }
+function paethBranchless(a, b, c) {
+    const x = b - c;
+    const y = a - c;
+    const pa = Math.abs(x);
+    const pb = Math.abs(y);
+    const useB = pb - pa >> 31;
+    const nearest = a ^ (a ^ b) & useB;
+    const distance = pa ^ (pa ^ pb) & useB;
+    const useC = Math.abs(x + y) - distance >> 31;
+    return nearest ^ (nearest ^ c) & useC;
+}
 function filterLine(filter, bpp, data, prevLine, out, alphaBytes) {
     if (0 !== alphaBytes) filters_optimizeAlpha(filter, bpp, data, prevLine, bpp - alphaBytes);
     const len = data.length;
@@ -2417,10 +2541,7 @@ function filterLine(filter, bpp, data, prevLine, out, alphaBytes) {
                 const a = data[i - bpp];
                 const b = prevLine[i];
                 const c = prevLine[i - bpp];
-                const pa = Math.abs(b - c);
-                const pb = Math.abs(a - c);
-                const pc = Math.abs(a + b - 2 * c);
-                buf[p++] = data[i] - (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+                buf[p++] = data[i] - paethBranchless(a, b, c);
             }
             break;
     }
@@ -2491,10 +2612,7 @@ function filterLineMinSum(filter, bpp, data, prevLine, out, alphaBytes, bestSize
                 const a = data[i - bpp];
                 const b = prevLine[i];
                 const c = prevLine[i - bpp];
-                const pa = Math.abs(b - c);
-                const pb = Math.abs(a - c);
-                const pc = Math.abs(a + b - 2 * c);
-                const value = data[i] - (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+                const value = data[i] - paethBranchless(a, b, c);
                 buf[p++] = value;
                 size += Math.abs(value << 24 >> 24);
                 if (size >= bestSize) return size;
@@ -2579,10 +2697,7 @@ function unfilterLine(filter, bpp, data, prevLine, out) {
                 const a = buf[offset + i - bpp];
                 const b = prevLine[i];
                 const c = prevLine[i - bpp];
-                const pa = Math.abs(b - c);
-                const pb = Math.abs(a - c);
-                const pc = Math.abs(a + b - 2 * c);
-                buf[p++] = data[i] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+                buf[p++] = data[i] + paethBranchless(a, b, c);
             }
             break;
     }
@@ -3742,6 +3857,43 @@ function sampledSize(data) {
         total += deflate_deflateRawSize(data.subarray(start, start + SAMPLE_STRIP), 1) ?? SAMPLE_STRIP;
     }
     return total;
+}
+const SAMPLE_BANDS = 8;
+const SAMPLE_RATIO = 8;
+const MIN_SAMPLED_BYTES = 524288;
+function sampleImageBands(image) {
+    const { height, interlaced } = image.ihdr;
+    const rows = Math.max(8, Math.ceil(height / (SAMPLE_BANDS * SAMPLE_RATIO)));
+    if (interlaced || image.data.length < MIN_SAMPLED_BYTES || rows * SAMPLE_BANDS * 2 > height) return null;
+    const rowBytes = image.data.length / height;
+    const bands = [];
+    for(let i = 0; i < SAMPLE_BANDS; i++){
+        const top = Math.floor((height - rows) * i / (SAMPLE_BANDS - 1));
+        bands.push(new PngImage({
+            ...image.ihdr,
+            height: rows
+        }, image.data.subarray(top * rowBytes, (top + rows) * rowBytes)));
+    }
+    return bands;
+}
+function pickFilterBySample(image, filters, deflater, optimizeAlpha, deadline) {
+    const bands = sampleImageBands(image);
+    if (null === bands) return null;
+    let best = null;
+    let bestSize = 1 / 0;
+    for (const filter of filters){
+        if (deadline.passed()) return null;
+        let size = 0;
+        for (const band of bands){
+            size += deflaterDeflateSize(deflater, band.filterImage(filter, optimizeAlpha)[0]);
+            if (size > bestSize) break;
+        }
+        if (size < bestSize || size === bestSize && null !== best && filterStrategyCompare(filter, best) < 0) {
+            best = filter;
+            bestSize = size;
+        }
+    }
+    return best;
 }
 class Evaluator {
     nth = 0;
@@ -5074,14 +5226,24 @@ function optimizeRaw(image, opts, deadline, maxSize) {
     let newImage = performReductions(image, opts, deadline, eval_);
     const evalResult = eval_.getBestCandidate();
     if (evalResult) newImage = evalResult.image;
-    const cheapEvaluation = opts.fastEvaluation && null === evalResult && 'libdeflater' === opts.deflater.kind && 11 === opts.deflater.compression && 4 === opts.filters.length && 8 === image.ihdr.bitDepth && !image.ihdr.interlaced && 8 === newImage.ihdr.bitDepth && ('rgb' === newImage.ihdr.colorType.kind || 'rgba' === newImage.ihdr.colorType.kind) && newImage.data.length >= 65536 && void 0 !== maxSize && 8 * maxSize >= newImage.data.length;
+    const defaultTruecolor = opts.fastEvaluation && null === evalResult && 'libdeflater' === opts.deflater.kind && 11 === opts.deflater.compression && 4 === opts.filters.length && 8 === image.ihdr.bitDepth && !image.ihdr.interlaced && 8 === newImage.ihdr.bitDepth && ('rgb' === newImage.ihdr.colorType.kind || 'rgba' === newImage.ihdr.colorType.kind) && newImage.data.length >= 65536 && void 0 !== maxSize;
+    const cheapEvaluation = defaultTruecolor && 8 * maxSize >= newImage.data.length;
     const trialDeflater = cheapEvaluation ? libdeflater(2) : evalDeflater;
+    const sampledFilter = defaultTruecolor && opts.idatRecoding ? pickFilterBySample(newImage, opts.filters, trialDeflater, opts.optimizeAlpha, deadline) : null;
     const reductionOccurred = !colorTypeEquals(newImage.ihdr.colorType, image.ihdr.colorType) || newImage.ihdr.bitDepth !== image.ihdr.bitDepth || newImage.ihdr.interlaced !== image.ihdr.interlaced;
     if (reductionOccurred) logDebug(`Transformed image to ${image.ihdr.bitDepth}-bit ${colorTypeToString(newImage.ihdr.colorType)}`);
     let result;
     let deflater;
     if (opts.idatRecoding || reductionOccurred) {
-        result = performTrials(newImage, opts, deadline, maxSize, evalResult, evalFilters, trialDeflater);
+        let trialOpts = opts;
+        if (null !== sampledFilter) {
+            logTrace(`Sampled filter: ${filterStrategyToString(sampledFilter)}`);
+            trialOpts = opts.clone();
+            trialOpts.filters = [
+                sampledFilter
+            ];
+        }
+        result = performTrials(newImage, trialOpts, deadline, maxSize, evalResult, evalFilters, trialDeflater);
         if (null === result) return null;
         deflater = opts.deflater;
     } else {
