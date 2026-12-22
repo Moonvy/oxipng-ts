@@ -51,12 +51,13 @@ describe('word mismatch byte positions', () => {
   // Aggregate raw-stream fingerprints recorded from the reference encoder
   // before changing the matcher. Every case must actually use compressed
   // blocks, so a stored stream cannot hide an incorrect match length.
+  // 10–12 级的指纹在引入跨块代价模型后重新录制。
   const fingerprints = [
     [1, '1c632f642a5e24567facb77ecb9cbd1b08effc7c364a6b79e4cfea0d008c13b0'],
     [6, 'cce11aab1b1696925c5e5d38f2832ae159838858de476e715dd08d804b8343c2'],
-    [10, '5bdff16e426a9520343becf9e8cbc8b90b3dd9f0dd8e5d74a5e33f0f1d3f4562'],
-    [11, '5bdff16e426a9520343becf9e8cbc8b90b3dd9f0dd8e5d74a5e33f0f1d3f4562'],
-    [12, 'd890918d9d78e94f76e07cb961419065a415a20b2e3c0f55f78d2aafa0f137fe'],
+    [10, '37d4c2888ebdbd9889eed21d4a1f95b266e09f1792c562f94dd0750c98497c09'],
+    [11, '37d4c2888ebdbd9889eed21d4a1f95b266e09f1792c562f94dd0750c98497c09'],
+    [12, '8a532231187839bd158ffa85aca5f26af59b029270cdced31c25680f30a2ef85'],
   ] as const;
   for (const [level, fingerprint] of fingerprints) {
     it(`independently decodes word and tail boundaries at level ${level}`, () => {

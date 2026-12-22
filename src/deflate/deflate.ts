@@ -121,6 +121,7 @@ const seqCnt = new Int32Array(512);
 // lengths, rather than the fast encoder's eight-byte chain. Packed records
 // store length and distance - 1, including the full 32768-byte distance.
 const treeChildren = new Int32Array(WINDOW * 2);
+const TREE_MASK = WINDOW * 2 - 1;
 // Per candidate ring slot: the keyed position (position + base) that last
 // compared against it while skipping a match interior, and the length found.
 const lcpMemo = new Int32Array(WINDOW * 2);
@@ -138,6 +139,18 @@ const previousLiteralCosts = new Uint8Array(286);
 const previousDistanceCosts = new Uint8Array(30);
 const trialLiteralCosts = new Uint8Array(286);
 const trialDistanceCosts = new Uint8Array(30);
+// 上一块最后一次解析得到的代价模型。相邻块的统计通常相近，用它作起点，
+// 一轮优化就能达到从零起步时多轮的效果。
+const carriedLiteralCosts = new Uint8Array(286);
+const carriedDistanceCosts = new Uint8Array(30);
+const literalFrequencies = new Uint32Array(286);
+// 路径代价以 1/8 bit 为单位：整数 bit 的精度不足以区分相近的选择。
+const COST_SCALE = 8;
+// 当前统计中未出现的符号按 12 bit 估价，允许使用但不鼓励。
+const UNSEEN_COST = 12 * COST_SCALE;
+// 每轮预计算：各字面量字节的代价，以及各距离符号（含附加位）的代价。
+const literalStep = new Uint8Array(256);
+const distanceStep = new Uint8Array(30);
 const blockHistogram = new Uint32Array(256);
 const observationHistogram = new Uint32Array(256);
 
@@ -355,10 +368,17 @@ function collectBlockMatches(
         let closed = false;
         while (pos - cand <= WINDOW && depth-- > 0) {
           let len = Math.min(leftLength, rightLength);
+          let less = false; // 候选串的字典序是否小于当前位置
           while (len + 4 <= max) {
-            const diff = (len === 0 ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
+            const word = view.getUint32(pos + len, true);
+            const diff = word ^ view.getUint32(cand + len, true);
             if (diff !== 0) {
-              len += (31 - Math.clz32(diff & -diff)) >>> 3;
+              // 首个不同字节同时决定走向树的哪一侧，省去重新读取两个字节。
+              // 该表达式需保持原样：Porffor 适配脚本按文本识别并替换它。
+              const same = (31 - Math.clz32(diff & -diff)) >>> 3;
+              const mask = 0xff << (same * 8);
+              less = ((word ^ diff) & mask) >>> 0 < (word & mask) >>> 0;
+              len += same;
               break;
             }
             len += 4;
@@ -367,13 +387,14 @@ function collectBlockMatches(
           // shorter than a word still needs byte comparisons.
           if (len + 4 > max) {
             while (len < max && data[pos + len] === data[cand + len]) len++;
+            if (len < max) less = data[cand + len] < data[pos + len];
           }
           const usable = Math.min(len, remaining);
           if (usable > best) {
             best = usable;
             matchCache[cacheCount++] = (usable << 16) | (pos - cand - 1);
           }
-          const slot = (cand & WINDOW_MASK) * 2;
+          const slot = (cand * 2) & TREE_MASK;
           // At the exact window distance, the candidate shares our ring slot.
           // Its children have expired; don't copy them into that same slot.
           if (pos - cand === WINDOW) break;
@@ -383,7 +404,7 @@ function collectBlockMatches(
             closed = true;
             break;
           }
-          if (data[cand + len] < data[pos + len]) {
+          if (less) {
             treeChildren[left] = cand;
             left = slot + 1;
             cand = treeChildren[left];
@@ -451,7 +472,8 @@ function insertTreeRange(
     let closed = false;
     while (pos - cand <= WINDOW && depth-- > 0) {
       let len = Math.min(leftLength, rightLength);
-      const before = ((cand - 1) & WINDOW_MASK) * 2;
+      let less = false; // 候选串的字典序是否小于当前位置
+      const before = (cand * 2 - 2) & TREE_MASK;
       if (lcpMemo[before] === key - 1) {
         let known = lcpMemo[before + 1] - 1;
         if (known > max) known = max;
@@ -459,17 +481,24 @@ function insertTreeRange(
       }
       if (pos - cand === knownDistance && knownLength > len) len = knownLength;
       while (len + 4 <= max) {
-        const diff = (len === 0 ? first : view.getUint32(pos + len, true)) ^ view.getUint32(cand + len, true);
+        const word = view.getUint32(pos + len, true);
+        const diff = word ^ view.getUint32(cand + len, true);
         if (diff !== 0) {
-          len += (31 - Math.clz32(diff & -diff)) >>> 3;
+          // 首个不同字节同时决定走向树的哪一侧，省去重新读取两个字节。
+          // 该表达式需保持原样：Porffor 适配脚本按文本识别并替换它。
+          const same = (31 - Math.clz32(diff & -diff)) >>> 3;
+          const mask = 0xff << (same * 8);
+          less = ((word ^ diff) & mask) >>> 0 < (word & mask) >>> 0;
+          len += same;
           break;
         }
         len += 4;
       }
       if (len + 4 > max) {
         while (len < max && data[pos + len] === data[cand + len]) len++;
+        if (len < max) less = data[cand + len] < data[pos + len];
       }
-      const slot = (cand & WINDOW_MASK) * 2;
+      const slot = (cand * 2) & TREE_MASK;
       lcpMemo[slot] = key;
       lcpMemo[slot + 1] = len;
       if (pos - cand === WINDOW) break;
@@ -479,7 +508,7 @@ function insertTreeRange(
         closed = true;
         break;
       }
-      if (data[cand + len] < data[pos + len]) {
+      if (less) {
         treeChildren[left] = cand;
         left = slot + 1;
         cand = treeChildren[left];
@@ -510,26 +539,27 @@ function monotoneMatch(i: number, first: number, last: number, best: number): nu
     }
     len = end + 1;
   }
-  // Block costs fit below 2^21; nine low bits retain lengths 0..258.
+  // Block costs fit below 2^24; nine low bits retain lengths 0..258.
   return best * 512 + length;
 }
 
 /** Scalar parser for blocks dominated by short matches. */
-function findOptimalPath(
-  data: Uint8Array, start: number, size: number,
-  literalCosts: Uint8Array, distanceCosts: Uint8Array,
-): void {
+function findOptimalPath(data: Uint8Array, start: number, size: number): void {
   pathCost[size] = 0;
+  // 沿用上一步（位置 i + 1）的代价与首个匹配下标，避免重复读取。
+  let nextCost = 0;
+  let lastMatch = matchStarts[size];
   for (let i = size - 1; i >= 0; i--) {
-    let cost = (literalCosts[data[start + i]] || 12) + pathCost[i + 1];
+    let cost = literalStep[data[start + i]] + nextCost;
     let length = 1;
     let distance = 0;
     let minLength = MIN_MATCH;
-    for (let m = matchStarts[i]; m < matchStarts[i + 1]; m++) {
+    const firstMatch = matchStarts[i];
+    for (let m = firstMatch; m < lastMatch; m++) {
       const match = matchCache[m];
       const max = Math.min(match >>> 16, size - i);
       const dist = (match & 0xffff) + 1;
-      const distanceCost = (distanceCosts[distSym[dist]] || 12) + distExtraCnt[dist];
+      const distanceCost = distanceStep[distSym[dist]];
       let best = cost - distanceCost;
       for (let len = minLength; len <= max; len++) {
         const trial = lengthCosts[len] + pathCost[i + len];
@@ -542,6 +572,8 @@ function findOptimalPath(
       cost = best + distanceCost;
       minLength = max + 1;
     }
+    lastMatch = firstMatch;
+    nextCost = cost;
     pathCost[i] = cost;
     pathLen[i] = length;
     matchDist[i] = distance;
@@ -549,13 +581,10 @@ function findOptimalPath(
 }
 
 /** Compute a minimum-cost path separately from Huffman model updates. */
-function findOptimalPathRanges(
-  data: Uint8Array, start: number, size: number,
-  literalCosts: Uint8Array, distanceCosts: Uint8Array,
-): void {
+function findOptimalPathRanges(data: Uint8Array, start: number, size: number): void {
   pathCost[size] = 0;
   for (let i = size - 1; i >= 0; i--) {
-    let cost = (literalCosts[data[start + i]] || 12) + pathCost[i + 1];
+    let cost = literalStep[data[start + i]] + pathCost[i + 1];
     let length = 1;
     let distance = 0;
     let minLength = MIN_MATCH;
@@ -564,7 +593,7 @@ function findOptimalPathRanges(
       // A full cache can end the block earlier than the matcher expected.
       const max = Math.min(match >>> 16, size - i);
       const dist = (match & 0xffff) + 1;
-      const distanceCost = (distanceCosts[distSym[dist]] || 12) + distExtraCnt[dist];
+      const distanceCost = distanceStep[distSym[dist]];
       let best = cost - distanceCost;
       if (max - minLength >= 16 && matchStarts[i + minLength] === matchStarts[i + max]) {
         // Literal-only suffix gaps have positive step costs, so the final
@@ -595,50 +624,128 @@ function findOptimalPathRanges(
   }
 }
 
-/** Reparse cached matches using Huffman costs, retaining the smallest trial. */
-function optimalTokens(data: Uint8Array, start: number, end: number, passes: number, minImprovement: number, fastOptimal = false): number {
-  const size = end - start;
-  let initialCount = 0;
-  for (let i = 0; i < size;) {
-    const first = matchStarts[i];
-    const last = matchStarts[i + 1];
-    const match = last > first ? matchCache[last - 1] : 0;
-    const available = match === 0 ? 0 : Math.min(match >>> 16, size - i);
-    const len = available >= MIN_MATCH ? available : 1;
-    tLen[initialCount] = len === 1 ? data[start + i] : len;
-    tDist[initialCount++] = len === 1 ? 0 : (match & 0xffff) + 1;
-    i += len;
+/** 以 1/256 bit 为单位的 log2；只用整数运算，保证各运行时的输出字节一致。 */
+function log2Fixed(value: number): number {
+  const exponent = 31 - Math.clz32(value);
+  // 归一化到 [1, 2) 的 Q15 定点数，逐次平方取得小数位。
+  let mantissa = exponent > 15 ? value >>> (exponent - 15) : value << (15 - exponent);
+  let result = exponent;
+  for (let i = 0; i < 8; i++) {
+    mantissa = (mantissa * mantissa) >>> 15;
+    result *= 2;
+    if (mantissa >= 0x10000) {
+      result++;
+      mantissa >>>= 1;
+    }
   }
+  return result;
+}
+
+/** 由符号频次估算每个符号的熵代价（COST_SCALE 单位），未出现的符号记为 0。 */
+function symbolCosts(freq: Uint32Array, out: Uint8Array): void {
+  let total = 0;
+  for (let i = 0; i < freq.length; i++) total += freq[i];
+  const top = total === 0 ? 0 : log2Fixed(total);
+  for (let i = 0; i < freq.length; i++) {
+    const f = freq[i];
+    if (f === 0) {
+      out[i] = 0;
+      continue;
+    }
+    // 1/256 bit 四舍五入到 1/8 bit，并限制在实际码长的 1 到 15 bit 之间。
+    // 下限不可省略：Huffman 码至少占 1 bit，按更低的熵估价会让解析器
+    // 误以为高频字面量几乎免费，从而放弃长匹配。
+    const cost = (top - log2Fixed(f) + 16) >> 5;
+    out[i] = cost < COST_SCALE ? COST_SCALE : cost > 15 * COST_SCALE ? 15 * COST_SCALE : cost;
+  }
+}
+
+/**
+ * 首块没有可沿用的模型时的起点：字面量按本块的字节分布估价，长度和距离
+ * 用经验值。不从贪心解析的统计起步，因为贪心总取最长匹配，会让模型偏向
+ * 远距离，后续几轮很难走出这个局部最优。
+ */
+function seedCosts(): void {
+  literalFrequencies.set(blockHistogram);
+  symbolCosts(literalFrequencies, carriedLiteralCosts);
+  for (let i = 0; i < 256; i++) {
+    // 多数字面量会被匹配取代，剩余的字面量实际占比更低，因此略微加价。
+    const cost = carriedLiteralCosts[i];
+    if (cost !== 0) carriedLiteralCosts[i] = Math.min(cost + 4, 15 * COST_SCALE);
+  }
+  carriedLiteralCosts.fill(5 * COST_SCALE, 256);
+  carriedDistanceCosts.fill(4.5 * COST_SCALE);
+}
+
+/** 长匹配为主的块：每个贪心记号平均覆盖超过 32 字节，适合按区间查询代价。 */
+function hasLongMatches(size: number): boolean {
+  const limit = size / 32;
+  let count = 0;
+  for (let i = 0; i < size;) {
+    const last = matchStarts[i + 1];
+    const len = last > matchStarts[i] ? matchCache[last - 1] >>> 16 : 1;
+    i += len >= MIN_MATCH ? len : 1;
+    if (++count >= limit) return false;
+  }
+  return true;
+}
+
+/** 每个位置都取缓存中最长的匹配，写入 tLen/tDist 并返回记号数。 */
+function greedyTokens(data: Uint8Array, start: number, size: number): number {
+  let count = 0;
+  for (let i = 0; i < size;) {
+    const last = matchStarts[i + 1];
+    const match = last > matchStarts[i] ? matchCache[last - 1] : 0;
+    // 匹配缓存写满会让块提前结束，此时匹配可能越过块尾，需要裁剪。
+    const len = Math.min(match >>> 16, size - i);
+    if (len >= MIN_MATCH) {
+      tLen[count] = len;
+      tDist[count++] = (match & 0xffff) + 1;
+      i += len;
+    } else {
+      tLen[count] = data[start + i];
+      tDist[count++] = 0;
+      i++;
+    }
+  }
+  return count;
+}
+
+/** Reparse cached matches using Huffman costs, retaining the smallest trial. */
+function optimalTokens(data: Uint8Array, start: number, end: number, passes: number, minImprovement: number, firstBlock: boolean, fastOptimal = false): number {
+  const size = end - start;
   // Range queries pay off when greedy tokens span long literal-only gaps.
   // Keep the scalar hot loop for short-match blocks. Both parsers are exact.
-  const useRanges = initialCount * 32 < size;
-  const initialCounter = new SizeCounter(Infinity);
-  emitBlock(initialCounter, false, data, start, end, initialCount, true);
-  // Seed the cost model from this block's actual symbols, and retain the
-  // greedy parse if none of the subsequent Huffman-cost passes improves it.
-  let literalCosts: Uint8Array = trialLiteralCosts;
-  let distanceCosts: Uint8Array = trialDistanceCosts;
-  let bestSize = initialCounter.bitLength();
-  // One cost-model pass for the default speed budget. Highly compressible
-  // blocks retain all passes: small absolute changes matter more there.
-  if (fastOptimal && bestSize >= size) passes = 1;
-  let bestCount = initialCount;
-  bestLenTokens.set(tLen.subarray(0, initialCount));
-  bestDistTokens.set(tDist.subarray(0, initialCount));
+  const useRanges = hasLongMatches(size);
+  let literalCosts: Uint8Array = carriedLiteralCosts;
+  let distanceCosts: Uint8Array = carriedDistanceCosts;
+  let bestSize = Infinity;
+  let bestCount = 0;
+  if (size < MIN_OPT_BLOCK_SIZE) {
+    // 小块的符号太少，代价模型不够可靠；多测一次贪心解析几乎不花时间。
+    bestCount = greedyTokens(data, start, size);
+    const counter = new SizeCounter(Infinity);
+    emitBlock(counter, false, data, start, end, bestCount);
+    bestSize = counter.bitLength();
+    bestLenTokens.set(tLen.subarray(0, bestCount));
+    bestDistTokens.set(tDist.subarray(0, bestCount));
+  }
   for (let pass = 0; pass < passes; pass++) {
     previousLiteralCosts.set(literalCosts);
     previousDistanceCosts.set(distanceCosts);
     for (let len = MIN_MATCH; len <= MAX_MATCH; len++) {
-      lengthCosts[len] = (literalCosts[lenSym[len]] || 12) + lenExtraCnt[len];
+      lengthCosts[len] = (literalCosts[lenSym[len]] || UNSEEN_COST) + lenExtraCnt[len] * COST_SCALE;
     }
+    for (let s = 0; s < 256; s++) literalStep[s] = literalCosts[s] || UNSEEN_COST;
+    for (let s = 0; s < 30; s++) distanceStep[s] = (distanceCosts[s] || UNSEEN_COST) + DIST_EXTRA[s] * COST_SCALE;
     if (useRanges) {
       lengthCostEnd[MAX_MATCH] = MAX_MATCH;
       for (let len = MAX_MATCH - 1; len >= MIN_MATCH; len--) {
         lengthCostEnd[len] = lengthCosts[len] === lengthCosts[len + 1] ? lengthCostEnd[len + 1] : len;
       }
-      findOptimalPathRanges(data, start, size, literalCosts, distanceCosts);
+      findOptimalPathRanges(data, start, size);
     } else {
-      findOptimalPath(data, start, size, literalCosts, distanceCosts);
+      findOptimalPath(data, start, size);
     }
     let count = 0;
     for (let i = 0; i < size;) {
@@ -658,6 +765,10 @@ function optimalTokens(data: Uint8Array, start: number, end: number, passes: num
       bestLenTokens.set(tLen.subarray(0, count));
       bestDistTokens.set(tDist.subarray(0, count));
     }
+    // The default speed budget stops early, except for highly compressible
+    // blocks (under one bit per byte), where small changes matter more.
+    // 首块的起点只是粗略估计，因此多做一轮。
+    if (fastOptimal && bits >= size && pass >= (firstBlock ? 1 : 0)) break;
     if (pass > 0 && improvement < minImprovement) break;
     // An identical cost model produces the identical path on the next pass.
     // Size equality alone is insufficient: equally sized parses can differ.
@@ -674,6 +785,8 @@ function optimalTokens(data: Uint8Array, start: number, end: number, passes: num
     literalCosts = trialLiteralCosts;
     distanceCosts = trialDistanceCosts;
   }
+  carriedLiteralCosts.set(trialLiteralCosts);
+  carriedDistanceCosts.set(trialDistanceCosts);
   tLen.set(bestLenTokens.subarray(0, bestCount));
   tDist.set(bestDistTokens.subarray(0, bestCount));
   return bestCount;
@@ -704,16 +817,22 @@ function optimalBlockEnd(data: Uint8Array, start: number): number {
 }
 
 /** High levels cache matches once, then optimize the literal/match path. */
-function deflateOptimal(bw: BitWriter | SizeCounter, data: Uint8Array, view: DataView, level: number, fastOptimal = false): void {
+function deflateOptimal(bw: BitWriter | SizeCounter, data: Uint8Array, view: DataView, level: number, fastOptimal: boolean, shortNice: boolean): void {
+  const budget = fastOptimal && level === 11;
   const depth = level >= 12 ? 128 : level >= 11 ? 64 : 32;
-  const nice = level >= 12 ? MAX_MATCH : 128;
-  const skipLength = level >= 12 ? 128 : 32;
+  // 同一个流内 nice 必须固定：树只保证前 nice 个字节有序，中途调大会让
+  // 公共前缀下界失效，从而产生错误的匹配长度。
+  const nice = level >= 12 ? MAX_MATCH : shortNice ? 64 : 128;
+  const skipLength = level >= 12 ? 128 : 64;
+  // 沿用上一块的模型后，更多轮数的收益很小；默认预设的上限只对高压缩率的块生效。
+  const passes = level >= 12 || budget ? 3 : 2;
   const dataLen = data.length;
   const baseOffset = base;
   for (let start = 0; start < dataLen;) {
     let end = optimalBlockEnd(data, start);
+    let searchDepth = depth;
     let insertionDepth = depth;
-    if (fastOptimal && level === 11) {
+    if (budget) {
       // Reuse the block histogram to protect concentrated and low-colour
       // streams, including reduced palettes with several common bytes.
       let symbols = 0;
@@ -724,12 +843,16 @@ function deflateOptimal(bw: BitWriter | SizeCounter, data: Uint8Array, view: Dat
         if (count * 8 >= size * 7) { concentrated = true; break; }
         if (count * 1024 >= size) symbols++;
       }
-      // Finding useful matches still uses the full search depth. Only tree
-      // maintenance for skipped match interiors gets a smaller budget.
-      if (!concentrated && symbols > 16) insertionDepth = 24;
+      // 普通内容减小搜索深度，对体积几乎没有影响；维护被跳过的匹配内部
+      // 时预算更小。深度不影响树的有序性，可以逐块切换。
+      const ordinary = !concentrated && symbols > 16;
+      if (ordinary || shortNice) searchDepth = 32;
+      if (ordinary) insertionDepth = 24;
+      else if (shortNice) insertionDepth = 32;
     }
-    end = collectBlockMatches(data, view, dataLen, start, end, depth, nice, skipLength, insertionDepth, baseOffset);
-    const count = optimalTokens(data, start, end, level >= 12 ? 4 : 3, level >= 12 ? 1 : level >= 11 ? 16 : 32, fastOptimal && level === 11);
+    end = collectBlockMatches(data, view, dataLen, start, end, searchDepth, nice, skipLength, insertionDepth, baseOffset);
+    if (start === 0) seedCosts();
+    const count = optimalTokens(data, start, end, passes, level >= 12 ? 1 : level >= 11 ? 16 : 32, start === 0, budget);
     emitBlock(bw, end === dataLen, data, start, end, count);
     start = end;
   }
@@ -953,14 +1076,14 @@ function emitBlock(
   let hlit = 286;
   while (hlit > 257 && litFreq[hlit - 1] === 0) hlit--;
   const litLen = limitedLengths(litFreq, 15);
-  if (collectCosts) trialLiteralCosts.set(litLen);
+  if (collectCosts) symbolCosts(litFreq, trialLiteralCosts);
   makeComplete(litLen.subarray(0, hlit));
 
   let hdist = 30;
   while (hdist > 1 && distFreq[hdist - 1] === 0) hdist--;
   if (hdist < 2) hdist = 2; // a valid Huffman code needs at least two symbols
   const distLen = limitedLengths(distFreq, 15);
-  if (collectCosts) trialDistanceCosts.set(distLen);
+  if (collectCosts) symbolCosts(distFreq, trialDistanceCosts);
   makeComplete(distLen.subarray(0, hdist));
 
   const seqCount = buildCLSequence(hlit, hdist, litLen, distLen);
@@ -1021,6 +1144,25 @@ function emitBlock(
   writeTokens(bw, buildCodes(litLen), buildCodes(distLen), count);
 }
 
+// 判断可压缩性时均匀抽取的片段数量、长度，以及值得抽样的最小数据量。
+const PROBE_STRIPS = 8;
+const PROBE_STRIP_BYTES = 16384;
+const MIN_PROBED_BYTES = 1 << 19;
+
+/**
+ * 较短的提前结束长度能明显提速，但会损害渐变等高压缩率数据的长匹配。
+ * 只有抽样体积不低于 1 bit/字节的大数据流才启用。
+ */
+function toleratesShortNice(data: Uint8Array): boolean {
+  if (data.length < MIN_PROBED_BYTES) return false;
+  let size = 0;
+  for (let i = 0; i < PROBE_STRIPS; i++) {
+    const start = Math.floor(((data.length - PROBE_STRIP_BYTES) * i) / (PROBE_STRIPS - 1));
+    size += deflateRawSize(data.subarray(start, start + PROBE_STRIP_BYTES), 1);
+  }
+  return size * 8 >= PROBE_STRIPS * PROBE_STRIP_BYTES;
+}
+
 /** Compress `data` into `bw` as a raw DEFLATE stream at the given level (0-12). */
 function deflateInto(bw: BitWriter | SizeCounter, data: Uint8Array, level: number, fastOptimal = false): void {
   const n = data.length;
@@ -1043,6 +1185,8 @@ function deflateInto(bw: BitWriter | SizeCounter, data: Uint8Array, level: numbe
     return;
   }
 
+  // 抽样会使用同一组哈希表，必须在为本流分配基址之前完成。
+  const shortNice = fastOptimal && level === 11 && toleratesShortNice(data);
   const params = LEVELS[level < LEVELS.length ? level : LEVELS.length - 1];
   // Start this stream's positions a full window past everything stored so far.
   if (nextBase + n > 0x7fffffff - WINDOW) {
@@ -1055,7 +1199,7 @@ function deflateInto(bw: BitWriter | SizeCounter, data: Uint8Array, level: numbe
   nextBase += n + WINDOW;
   wideMatches = level >= 7;
   if (level >= 10 && n >= 4) {
-    deflateOptimal(bw, data, view!, level, fastOptimal);
+    deflateOptimal(bw, data, view!, level, fastOptimal, shortNice);
     return;
   }
   const chain = params.chain;

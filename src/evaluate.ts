@@ -4,7 +4,7 @@ import { AtomicMin } from './deadline.ts';
 import { deflateRawSize, deflaterDeflate, deflaterDeflateSize, type Deflater } from './deflate/index.ts';
 import { PngError } from './error.ts';
 import { filterStrategyCompare, type FilterStrategy } from './filters/strategies.ts';
-import type { PngImage } from './png/index.ts';
+import { PngImage } from './png/index.ts';
 
 export interface Candidate {
   image: PngImage;
@@ -54,6 +54,57 @@ function sampledSize(data: Uint8Array): number {
     total += deflateRawSize(data.subarray(start, start + SAMPLE_STRIP), 1) ?? SAMPLE_STRIP;
   }
   return total;
+}
+
+// 抽样选择滤镜时，从整图均匀取出的行带数量，以及抽取行数占总行数的倒数。
+const SAMPLE_BANDS = 8;
+const SAMPLE_RATIO = 8;
+// 数据量低于此值时整图试压已经很快，不值得承担抽样误差。
+const MIN_SAMPLED_BYTES = 1 << 19;
+
+/** 从非隔行图像中均匀抽取若干行带；图像太小或行数不足时返回 null。 */
+export function sampleImageBands(image: PngImage): PngImage[] | null {
+  const { height, interlaced } = image.ihdr;
+  const rows = Math.max(8, Math.ceil(height / (SAMPLE_BANDS * SAMPLE_RATIO)));
+  if (interlaced || image.data.length < MIN_SAMPLED_BYTES || rows * SAMPLE_BANDS * 2 > height) return null;
+  const rowBytes = image.data.length / height;
+  const bands: PngImage[] = [];
+  for (let i = 0; i < SAMPLE_BANDS; i++) {
+    const top = Math.floor(((height - rows) * i) / (SAMPLE_BANDS - 1));
+    bands.push(new PngImage({ ...image.ihdr, height: rows }, image.data.subarray(top * rowBytes, (top + rows) * rowBytes)));
+  }
+  return bands;
+}
+
+/**
+ * 只用抽样行带的试压体积选出一个滤镜，避免每个候选都处理整图。
+ * 结果是启发式的，可能与整图试压不同，因此只供默认预设的快速评估使用。
+ * 无法抽样或已超时时返回 null，由调用方回退到整图试压。
+ */
+export function pickFilterBySample(
+  image: PngImage,
+  filters: FilterStrategy[],
+  deflater: Deflater,
+  optimizeAlpha: boolean,
+  deadline: Deadline,
+): FilterStrategy | null {
+  const bands = sampleImageBands(image);
+  if (bands === null) return null;
+  let best: FilterStrategy | null = null;
+  let bestSize = Infinity;
+  for (const filter of filters) {
+    if (deadline.passed()) return null;
+    let size = 0;
+    for (const band of bands) {
+      size += deflaterDeflateSize(deflater, band.filterImage(filter, optimizeAlpha)[0]);
+      if (size > bestSize) break;
+    }
+    if (size < bestSize || (size === bestSize && best !== null && filterStrategyCompare(filter, best) < 0)) {
+      best = filter;
+      bestSize = size;
+    }
+  }
+  return best;
 }
 
 interface PlannedTrial {

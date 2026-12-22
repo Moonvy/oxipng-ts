@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as compression from '../src/deflate/index.ts';
 import { Deadline } from '../src/deadline.ts';
-import { Evaluator } from '../src/evaluate.ts';
+import { Evaluator, pickFilterBySample, sampleImageBands } from '../src/evaluate.ts';
 import { grayscale, indexed, RGBA } from '../src/colors.ts';
 import { Bigrams, MinSum, NONE, SUB, UP, type FilterStrategy } from '../src/filters/strategies.ts';
 import { PngImage } from '../src/png/index.ts';
@@ -179,5 +179,61 @@ describe('size-only image evaluation', () => {
       expect(trace).toHaveLength(1);
       spy.mockRestore();
     }
+  });
+});
+
+describe('抽样选择滤镜', () => {
+  /** 每行相同的噪声图适合 Up，各行斜率不同的渐变适合 Sub。 */
+  function largeImage(kind: 'up' | 'sub', height = 400): PngImage {
+    const width = 500;
+    const data = new Uint8Array(width * height * 4);
+    let state = 48271;
+    const next = () => {
+      state ^= state << 13; state ^= state >>> 17; state ^= state << 5;
+      return state >>> 24;
+    };
+    const row = Uint8Array.from({ length: width * 4 }, next);
+    for (let y = 0; y < height; y++) {
+      const start = next();
+      const slope = 1 + (next() % 29);
+      for (let x = 0; x < width * 4; x++) {
+        data[y * width * 4 + x] = kind === 'up' ? row[x] : start + (x >> 2) * slope + (x & 3) * 50;
+      }
+    }
+    return new PngImage({ width, height, bitDepth: 8, colorType: RGBA, interlaced: false }, data);
+  }
+  const pick = (candidate: PngImage, filters: FilterStrategy[], deadline = new Deadline(null)) =>
+    pickFilterBySample(candidate, filters, compression.libdeflater(2), false, deadline);
+
+  it('与整图试压选出相同的滤镜，且不受候选顺序影响', () => {
+    for (const [kind, expected] of [['up', UP], ['sub', SUB]] as const) {
+      const candidate = largeImage(kind);
+      const before = candidate.data.slice();
+      for (const filters of [[NONE, SUB, UP], [UP, SUB, NONE]]) {
+        expect(evaluate([candidate], false, filters, compression.libdeflater(2)).best!.filter).toBe(expected);
+        expect(pick(candidate, filters)).toBe(expected);
+      }
+      expect(candidate.data).toEqual(before);
+    }
+  });
+
+  it('行带覆盖首尾、互不越界且尺寸自洽', () => {
+    const candidate = largeImage('up', 401);
+    const bands = sampleImageBands(candidate)!;
+    const rowBytes = 2000;
+    for (const band of bands) expect(band.data.length).toBe(band.ihdr.height * rowBytes);
+    expect(bands[0].data.byteOffset).toBe(candidate.data.byteOffset);
+    const last = bands[bands.length - 1].data;
+    expect(last.byteOffset + last.length).toBe(candidate.data.byteOffset + candidate.data.length);
+  });
+
+  it('图像过小、隔行或超时时放弃抽样', () => {
+    expect(pick(image(), [NONE, SUB])).toBeNull();
+    const interlaced = largeImage('up');
+    interlaced.ihdr = { ...interlaced.ihdr, interlaced: true };
+    expect(pick(interlaced, [NONE, SUB])).toBeNull();
+    const expired = new Deadline(null);
+    vi.spyOn(expired, 'passed').mockReturnValue(true);
+    expect(pick(largeImage('up'), [NONE, SUB], expired)).toBeNull();
   });
 });
