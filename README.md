@@ -65,21 +65,22 @@ TypeScript).
 
 8 sample PNGs (`6.71 MB` total), preset `-o 2`, Apple M3 Pro (`darwin/arm64`),
 Node `v26.15.1`, fresh process per file including startup and I/O. All
-TypeScript targets produce **byte-identical** outputs (`4,954,985 B`, `+3.66%`
-vs Rust `libdeflate`).
+TypeScript targets produce **byte-identical** outputs (`4,774,453 B`, `-0.12%` /
+`-5,498 B` vs Rust `4,779,951 B`).
 
-| Target | Version | Startup | Total time | vs Node |
-| --- | --- | ---: | ---: | ---: |
-| Rust `oxipng` | `10.2.1` | `6.3 ms` | `5,442.4 ms` | `0.66×` |
-| **tsn** | `0.5.3` | `5.5 ms` | `5,894.4 ms` | `0.72×` |
-| Node.js | `v26.15.1` | `48.2 ms` | `8,197.0 ms` | `1.00×` |
-| Bun AOT | `1.5.0` | `15.2 ms` | `8,900.5 ms` | `1.09×` |
-| ScriptC | `0.6.0` | `4.0 ms` | `12,232.4 ms` | `1.49×` |
-| Porffor | `alpha 28` | `4.8 ms` | `31,060.6 ms` | `3.79×` |
+| Target | Version | Startup | Total time | vs Rust | vs Node |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **tsn** | `0.5.3` | `4.6 ms` | `4,232.7 ms` | `0.74×` | `0.66×` |
+| Rust `oxipng` | `10.2.1` | `4.9 ms` | `5,734.1 ms` | `1.00×` | `0.90×` |
+| Node.js | `v26.15.1` | `46.6 ms` | `6,370.8 ms` | `1.11×` | `1.00×` |
+| Bun AOT | `1.5.0` | `11.8 ms` | `7,734.8 ms` | `1.35×` | `1.21×` |
+| ScriptC | `0.6.0` | `2.8 ms` | `7,833.9 ms` | `1.37×` | `1.23×` |
+| Porffor | `alpha 28` | `3.9 ms` | `24,225.5 ms` | `4.22×` | `3.80×` |
 
-> Rust `oxipng` uses C `libdeflate` with multi-threading enabled; all
-> TypeScript targets run the built-in DEFLATE engine synchronously on one
-> thread. Full per-file breakdown: [benchmark/REPORT.md](benchmark/REPORT.md).
+> Ratios compare elapsed time (lower is faster). Rust `oxipng` uses C
+> `libdeflate` with multi-threading enabled; all TypeScript targets run the
+> built-in DEFLATE engine synchronously on one thread. Full per-file breakdown:
+> [benchmark/REPORT.md](benchmark/REPORT.md).
 
 ### Running benchmarks
 
@@ -140,7 +141,11 @@ coding:
 - **Levels 7–9**: Hash-chain match finder (3–4 byte matches with 8-byte hash
   chains).
 - **Levels 10–12**: 4-byte-prefix binary tree caching match alternatives,
-  seeded Huffman cost modeling, and multi-pass optimal parsing.
+  carried cross-block Huffman cost models (byte-histogram seeding for the first
+  block), 1/8-bit integer path costs, and multi-pass optimal parsing.
+- **Filter selection**: Preset `-o 2` scores filters on sampled row bands
+  (~1/8 of rows) for large 8-bit truecolor images, with branchless Paeth
+  prediction.
 - **Block splitting**: Guided by byte-distribution changes (capped at 65,535
   bytes per block).
 

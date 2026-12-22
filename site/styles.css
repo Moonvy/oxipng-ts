@@ -1115,10 +1115,15 @@ button {
   display: block;
 }
 
+/* 两张图各占分界线一侧、互不重叠；否则半透明像素会叠加两次，看起来像有损。 */
+.compare-img {
+  clip-path: inset(0 calc(100% - var(--pos)) 0 0);
+}
+
 .compare-overlay {
   position: absolute;
   inset: 0;
-  clip-path: inset(0 calc(100% - var(--pos)) 0 0);
+  clip-path: inset(0 0 0 var(--pos));
 }
 
 .compare-handle {
