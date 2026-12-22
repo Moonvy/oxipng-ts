@@ -1,6 +1,6 @@
 {
   "name": "oxipng-ts",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A lossless PNG/APNG compression optimizer written in TypeScript, runnable in the browser and Node.js",
   "keywords": [
     "apng",
