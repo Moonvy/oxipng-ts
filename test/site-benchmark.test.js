@@ -55,15 +55,21 @@ describe('website benchmark data', () => {
     expect(after.all.engines[0].ms - before.all.engines[0].ms).toBeCloseTo(report.rows[0].nativeMs);
     expect(after.all.engines[1].bytes).toBe(before.all.engines[1].bytes - 100);
     expect(after.matchingTs).toBe(false);
-    expect(raceMetrics(after.all.engines)[1].durationMs).not.toBe(raceMetrics(before.all.engines)[1].durationMs);
+    const beforeNode = raceMetrics(before.all.engines).find(engine => engine.id === 'node');
+    const afterNode = raceMetrics(after.all.engines).find(engine => engine.id === 'node');
+    expect(afterNode.durationMs).not.toBe(beforeNode.durationMs);
   });
 
   it('uses inverse elapsed time for rate and a uniform playback multiplier', () => {
     const engines = normalizeBenchmark(report).all.engines;
     const normal = raceMetrics(engines), faster = raceMetrics(engines, 4);
+    const rust = normal.find(engine => engine.id === 'rust');
+    expect(rust.rate).toBe(1);
+    expect(rust.durationMs).toBe(1600);
     normal.forEach((engine, index) => {
       expect(engine.rank).toBe(index + 1);
       if (index > 0) expect(engine.ms).toBeGreaterThanOrEqual(normal[index - 1].ms);
+      expect(engine.rate).toBeCloseTo(rust.ms / engine.ms);
       expect(engine.rate / normal[0].rate).toBeCloseTo(normal[0].ms / engine.ms);
       expect(engine.durationMs / normal[0].durationMs).toBeCloseTo(engine.ms / normal[0].ms);
       expect(faster[index].durationMs).toBeCloseTo(engine.durationMs / 4);

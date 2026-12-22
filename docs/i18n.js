@@ -122,7 +122,6 @@
   "可以重新选择图片继续。": "Choose another image to continue.",
   "原始输入": "Original input",
   "速率": "speed",
-  "最快为 1.00×": "Fastest = 1.00×",
   "实测更新": "Updated",
   " 字节": " bytes",
   "未记录 CPU": "CPU not recorded",

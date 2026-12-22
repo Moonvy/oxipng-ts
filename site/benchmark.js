@@ -70,7 +70,7 @@ function renderRace(row, metrics) {
   updateTravel();
   trackObserver = new ResizeObserver(updateTravel);
   for (const track of lanes.querySelectorAll('.race-track')) trackObserver.observe(track);
-  $('raceSelection').textContent = `${row.name} · 最快为 1.00×`;
+  $('raceSelection').textContent = `${row.name} · Rust = 1.00×`;
   $('racePreset').textContent = `PRESET ${data.options.opt}`;
   setRunning();
 }

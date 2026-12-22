@@ -116,18 +116,19 @@ export function normalizeBenchmark(report) {
   };
 }
 
-/** 按压缩耗时从快到慢排序，并基于同一组耗时派生相对速率与动画周期。 */
+/** 按压缩耗时从快到慢排序，并固定以 Rust 版耗时为 1.00× 基准派生相对速率与动画周期。 */
 export function raceMetrics(engines, playback = 1) {
   number(playback, '演示倍速', Number.MIN_VALUE);
   const sorted = [...engines]
     .map(engine => ({ ...engine, ms: number(engine.ms, '动画耗时', Number.MIN_VALUE) }))
     .sort((a, b) => a.ms - b.ms);
-  const fastestMs = sorted[0].ms;
+  // 固定以 Rust 版耗时为 1.00× 基准；若数据中不含 Rust 项则回退到最快项
+  const baseMs = (sorted.find(engine => engine.id === 'rust') ?? sorted[0]).ms;
   return sorted.map((engine, index) => ({
     ...engine,
     rank: index + 1,
-    rate: fastestMs / engine.ms,
-    durationMs: 1600 * engine.ms / fastestMs / playback,
+    rate: baseMs / engine.ms,
+    durationMs: 1600 * engine.ms / baseMs / playback,
   }));
 }
 
